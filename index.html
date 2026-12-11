@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>هاتلي ناو | Hatly Now</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body class="min-h-screen flex flex-col">
+  <div id="toastContainer" class="fixed top-4 left-4 z-50 flex flex-col gap-2 max-w-xs"></div>
+
+  <!-- شاشة تسجيل الدخول وإنشاء الحساب -->
+  <section id="authScreen" class="flex-1 flex items-center justify-center p-4">
+    <div class="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
+      <div class="text-center space-y-1">
+        <div class="w-12 h-12 rounded-2xl bg-teal-700 text-white font-bold text-xl flex items-center justify-center mx-auto">هـ</div>
+        <h1 class="text-xl font-bold text-slate-900">مرحباً بك في هاتلي ناو</h1>
+        <p class="text-xs text-slate-500">سجّل دخولك للطلب أو التوصيل كمندوب</p>
+      </div>
+
+      <div class="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+        <button id="authTabLogin" type="button" onclick="HatlyAuth.setMode('login')" class="flex-1 py-2 rounded-lg text-sm font-bold bg-teal-700 text-white">تسجيل الدخول</button>
+        <button id="authTabSignup" type="button" onclick="HatlyAuth.setMode('signup')" class="flex-1 py-2 rounded-lg text-sm font-semibold text-slate-600 hover:text-slate-900">حساب جديد</button>
+      </div>
+
+      <form onsubmit="HatlyAuth.submit(event)" class="space-y-3">
+        <div id="signupFields" class="hidden space-y-3">
+          <div>
+            <label for="authName" class="block text-xs font-semibold text-slate-700 mb-1">الاسم الكامل</label>
+            <input id="authName" type="text" placeholder="مثال: أحمد سالم" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <label for="authPhone" class="block text-xs font-semibold text-slate-700 mb-1">رقم الهاتف</label>
+            <input id="authPhone" type="tel" placeholder="01xxxxxxxxx" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+          </div>
+          <div>
+            <span class="block text-xs font-semibold text-slate-700 mb-1">نوع الحساب</span>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="signupRoleCustomer" type="button" onclick="HatlyAuth.selectRole('customer')" class="py-2 px-3 rounded-xl border border-teal-600 bg-teal-50 text-teal-800 text-xs font-bold">عميل (أطلب توصيل)</button>
+              <button id="signupRoleCourier" type="button" onclick="HatlyAuth.selectRole('courier')" class="py-2 px-3 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold">مندوب توصيل</button>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <label for="authEmail" class="block text-xs font-semibold text-slate-700 mb-1">البريد الإلكتروني</label>
+          <input id="authEmail" type="email" required placeholder="name@example.com" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+        </div>
+        <div>
+          <label for="authPassword" class="block text-xs font-semibold text-slate-700 mb-1">كلمة المرور</label>
+          <input id="authPassword" type="password" required placeholder="••••••••" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+        </div>
+
+        <button id="authSubmitBtn" type="submit" class="w-full py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white font-bold text-sm">تسجيل الدخول</button>
+      </form>
+
+      <button type="button" onclick="HatlyAuth.signInWithGoogle()" class="w-full py-2.5 rounded-xl border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold">
+        المتابعة باستخدام Google (عبر Supabase)
+      </button>
+
+      <div class="border-t border-slate-200 pt-3 text-center space-y-2">
+        <p class="text-[11px] text-slate-500">أو جرّب التطبيق مباشرة بدون إدخال بيانات:</p>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" onclick="HatlyAuth.quickDemoLogin('customer')" class="py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800">دخول سريع كعميل</button>
+          <button type="button" onclick="HatlyAuth.quickDemoLogin('courier')" class="py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800">دخول سريع كمندوب</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- واجهة التطبيق الرئيسية بعد تسجيل الدخول -->
+  <div id="appShell" class="hidden flex-1 flex flex-col">
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-40">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-9 h-9 rounded-xl bg-teal-700 text-white flex items-center justify-center font-bold">هـ</div>
+          <div>
+            <div class="font-bold text-sm text-slate-900">أهلاً، <span id="headerUserName">المستخدم</span></div>
+            <div class="text-[11px] text-slate-500">وضع الحساب: <span id="headerAuthProvider">محاكاة</span></div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-xl border border-slate-200">
+            <button id="roleCustomerBtn" type="button" onclick="switchRole('customer')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition tab-active">العميل</button>
+            <button id="roleCourierBtn" type="button" onclick="switchRole('courier')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-600">المندوب</button>
+          </div>
+          <button type="button" onclick="HatlyAuth.logout()" class="px-3 py-1.5 rounded-xl border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold">خروج</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="flex-1 max-w-6xl w-full mx-auto px-4 py-5">
+      <section id="customerView" class="space-y-5">
+        <div class="flex flex-wrap gap-2">
+          <button id="custTabCreate" type="button" onclick="switchCustomerTab('create')" class="px-4 py-2 rounded-xl text-sm font-semibold border border-teal-700 bg-teal-700 text-white">١. إنشاء طلب</button>
+          <button id="custTabActive" type="button" onclick="switchCustomerTab('active')" class="px-4 py-2 rounded-xl text-sm font-semibold border border-slate-200 bg-white text-slate-700 flex items-center gap-2">
+            <span>٢. العروض والتتبع</span>
+            <span id="activeOrderBadge" class="hidden text-xs px-2 py-0.5 rounded-full bg-teal-100 text-teal-800">نشط</span>
+          </button>
+          <button id="custTabHistory" type="button" onclick="switchCustomerTab('history')" class="px-4 py-2 rounded-xl text-sm font-semibold border border-slate-200 bg-white text-slate-700">٣. السجل (<span id="custHistoryCount">0</span>)</button>
+        </div>
+
+        <div id="custCreatePanel" class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div class="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5" id="orderTypeGrid"></div>
+            <textarea id="orderDetailsInput" rows="2" oninput="updatePricePreview()" placeholder="تفاصيل الطلب / المشتريات..." class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"></textarea>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input id="pickupInput" type="text" value="وسط البلد — شارع التحرير" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+              <input id="dropoffInput" type="text" value="المعادي — شارع ٩" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <input id="goodsValueInput" type="number" value="120" oninput="updatePricePreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+              <input id="distanceInput" type="number" value="6" oninput="updatePricePreview()" class="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button id="payCashBtn" type="button" onclick="selectPayment('cash')" class="py-2.5 px-3 rounded-xl border text-sm font-semibold border-teal-600 bg-teal-50 text-teal-800">💵 نقداً عند التسليم</button>
+              <button id="payOnlineBtn" type="button" onclick="selectPayment('online')" class="py-2.5 px-3 rounded-xl border text-sm font-semibold border-slate-200 bg-white text-slate-700">💳 دفع إلكتروني</button>
+            </div>
+            <p id="highValueWarning" class="hidden text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">يُنصح بالدفع الإلكتروني للطلبات المرتفعة القيمة (≥ 500 ر.س).</p>
+            <button type="button" onclick="publishOrder()" class="w-full py-3 rounded-xl bg-teal-700 text-white font-bold text-sm"><span id="publishBtnText">نشر الطلب</span></button>
+          </div>
+          <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 space-y-3 h-fit">
+            <div class="flex justify-between items-center">
+              <h3 class="font-bold">ملخص التسعير</h3>
+              <span id="pricingModeBadge" class="text-xs px-2.5 py-1 rounded-full bg-teal-100 text-teal-800 font-semibold">مزايدة</span>
+            </div>
+            <div class="text-sm space-y-2 bg-slate-50 p-4 rounded-xl border border-slate-200">
+              <div class="flex justify-between"><span>المشتريات:</span><span id="previewGoods" class="font-semibold">120 ر.س</span></div>
+              <div class="flex justify-between"><span>التوصيل:</span><span id="previewDelivery" class="font-semibold text-teal-700">24 ر.س</span></div>
+              <div class="flex justify-between font-bold border-t pt-2"><span>الإجمالي:</span><span id="previewTotal">144 ر.س</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="custActivePanel" class="hidden">
+          <div id="noActiveOrderBox" class="bg-white rounded-2xl border border-slate-200 p-8 text-center">لا يوجد طلب نشط حالياً.</div>
+          <div id="activeOrderContent" class="hidden grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <div class="lg:col-span-7 space-y-4">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 flex justify-between items-center">
+                <div>
+                  <span id="activeOrderIdLabel" class="text-xs font-mono text-slate-500"></span>
+                  <span id="activeOrderTypeBadge" class="text-xs px-2 py-0.5 rounded-full bg-teal-100 text-teal-800"></span>
+                  <span id="activeOrderPayBadge" class="text-xs px-2 py-0.5 rounded-full bg-slate-100"></span>
+                  <h3 id="activeOrderTitle" class="font-bold mt-1"></h3>
+                  <p id="activeOrderRoute" class="text-xs text-slate-500"></p>
+                </div>
+                <div id="activeOrderStatusText" class="text-sm font-bold text-teal-700"></div>
+              </div>
+              <div id="biddingSection" class="hidden bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                <div class="flex justify-between items-center">
+                  <span id="bidTimerPill" class="px-3 py-1 rounded-full bg-teal-700 text-white font-mono text-sm">01:30</span>
+                  <button type="button" onclick="simulateIncomingBid()" class="px-3 py-1 rounded-lg border border-teal-600 text-teal-700 text-xs font-semibold">+ محاكاة عرض</button>
+                </div>
+                <div id="bidsList" class="space-y-2"></div>
+              </div>
+              <div id="trackingSection" class="hidden bg-white rounded-2xl border border-slate-200 p-4 space-y-3">
+                <div class="flex justify-between">
+                  <div><div id="assignedCourierName" class="font-bold"></div><div id="assignedCourierMeta" class="text-xs text-slate-500"></div></div>
+                  <div id="agreedDeliveryFee" class="font-bold text-teal-700"></div>
+                </div>
+                <div class="w-full h-3 bg-slate-200 rounded-full overflow-hidden"><div id="trackingProgressBar" class="h-full bg-teal-600" style="width:25%"></div></div>
+                <div id="trackingStepsRow" class="grid grid-cols-4 gap-2 text-center text-[11px]"></div>
+                <button id="simNextStageBtn" type="button" onclick="advanceOrderStage()" class="px-3.5 py-2 rounded-xl bg-teal-700 text-white text-xs font-bold">تحديث للمرحلة التالية</button>
+              </div>
+            </div>
+            <div class="lg:col-span-5 bg-white rounded-2xl border border-slate-200 flex flex-col h-[420px]">
+              <div class="px-4 py-3 border-b font-bold text-sm">المحادثة الفورية</div>
+              <div id="chatMessagesBox" class="flex-1 p-4 overflow-y-auto chat-scroll space-y-2 bg-slate-50/50"></div>
+              <div class="p-3 border-t flex gap-2">
+                <input id="custChatInput" type="text" placeholder="اكتب رسالة..." onkeydown="if(event.key==='Enter') sendChatFromInput('customer')" class="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <button type="button" onclick="sendChatFromInput('customer')" class="px-4 py-2 rounded-xl bg-teal-700 text-white text-sm font-semibold">إرسال</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="custHistoryPanel" class="hidden bg-white rounded-2xl border border-slate-200 p-5">
+          <div id="custHistoryList" class="space-y-2 text-sm">لا توجد طلبات مكتملة بعد.</div>
+        </div>
+      </section>
+
+      <section id="courierView" class="hidden space-y-5">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div class="bg-teal-700 text-white rounded-2xl p-4">
+            <div class="text-xs text-teal-100">رصيد قابل للسحب</div>
+            <div id="walletWithdrawable" class="text-2xl font-bold mt-1">480.00 ر.س</div>
+            <button type="button" onclick="withdrawBalance()" class="mt-3 w-full py-1.5 rounded-lg bg-white/15 text-xs font-semibold">سحب الرصيد</button>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-4">
+            <div class="text-xs text-slate-500">مستحقات المنصة</div>
+            <div id="walletPlatformDues" class="text-2xl font-bold mt-1">120.00 ر.س</div>
+            <button type="button" onclick="settleDues()" class="mt-3 w-full py-1.5 rounded-lg border border-teal-600 text-teal-700 text-xs font-semibold">سداد المستحقات</button>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-4">
+            <div class="flex justify-between text-xs text-slate-500"><span>الحد الائتماني</span><span id="debtLimitRatio" class="font-bold">120 / 500 ر.س</span></div>
+            <div class="w-full h-2.5 bg-slate-200 rounded-full mt-3 overflow-hidden"><div id="debtProgressBar" class="h-full bg-teal-600" style="width:24%"></div></div>
+          </div>
+        </div>
+        <div id="debtBlockedBanner" class="hidden bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs text-rose-900">تم إيقاف طلبات الكاش لبلوغ الحد الأقصى (500 ر.س).</div>
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <h3 class="font-bold">الطلبات المتاحة وقيد التنفيذ</h3>
+            <div id="courierOrdersBox"></div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
+            <h3 class="font-bold">سجل المحفظة والعمولات</h3>
+            <div id="walletLedgerList" class="space-y-2"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="supabase-config.js"></script>
+  <script src="auth.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

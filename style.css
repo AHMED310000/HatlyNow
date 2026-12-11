@@ -1,0 +1,25 @@
+:root {
+  --teal: #0f766e;
+  --bg: #f8fafc;
+}
+body {
+  font-family: system-ui, -apple-system, "Segoe UI", Tahoma, Arial, sans-serif;
+  background-color: var(--bg);
+  color: #0f172a;
+}
+.tab-active {
+  background-color: #0f766e;
+  color: #ffffff;
+}
+.pulse-dot {
+  animation: pulseDot 1.6s infinite ease-in-out;
+}
+@keyframes pulseDot {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.6; }
+}
+.chat-scroll::-webkit-scrollbar { width: 6px; }
+.chat-scroll::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 9999px;
+}
