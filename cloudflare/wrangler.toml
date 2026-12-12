@@ -1,0 +1,12 @@
+name = "hatlynow-app"
+main = "src/worker.js"
+compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "hatlynow-db"
+database_id = "b428af48-2274-4a37-b5ac-aad46c5eedd3"
+
+# Secrets (set in the dashboard or `wrangler secret put`): APP_SECRET
+# Variables: ADMIN_PHONES, CREDIT_LIMIT, OTP_WEBHOOK_URL / OTP_WEBHOOK_TOKEN
+# Testing only: OTP_DEBUG=1 (shows the login code on screen), PAYMENTS_SIMULATED=1
