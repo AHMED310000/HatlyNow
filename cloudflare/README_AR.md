@@ -6,7 +6,7 @@
 - `src/`: الكود المصدري. `test/`: اختبارات (`node test/api.test.mjs`).
 
 ## النشر من الموبايل
-1. Cloudflare → Workers & Pages → Create → Workers → Hello World. سمّيه `hatlynow-app` وDeploy.
+1. Cloudflare → Workers & Pages → Create → Workers → Hello World. سمّيه `hatlynow` وDeploy.
 2. افتحه → Edit code → امسح الكود كله والصق محتوى `dist/worker.js` → Deploy.
 3. Settings → Bindings → Add → D1 database: الاسم `DB`، القاعدة `hatlynow-db`.
 4. Settings → Variables and Secrets:
