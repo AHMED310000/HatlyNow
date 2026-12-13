@@ -1,6 +1,8 @@
 name = "hatlynow"
 main = "dist/worker.js"
 compatibility_date = "2025-01-01"
+# Keep variables/secrets set in the Cloudflare dashboard when deploying from Git.
+keep_vars = true
 
 [[d1_databases]]
 binding = "DB"
