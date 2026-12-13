@@ -159,6 +159,19 @@ async function hRequest({ req, env, user }, kind) {
   await run(env, 'INSERT INTO requests(user_id,kind,amount,created_at) VALUES(?,?,?,?)', user.id, kind, amount, now());
   return json({ ok: true });
 }
+// Realtime nudges: tiny "something changed" events sent over WebSockets (no private data in them).
+async function pub(env, targets, ev) {
+  if (!env.HUB) return;
+  try {
+    const to = (targets.to || []).filter(Boolean);
+    await env.HUB.get(env.HUB.idFromName('main')).fetch('https://hub/publish', { method: 'POST', body: JSON.stringify({ to, couriers: !!targets.couriers, ev }) });
+  } catch (e) { console.error('pub failed', e && e.message); }
+}
+async function adminIds(env) {
+  const phones = (env.ADMIN_PHONES || '').split(',').map(normPhone).filter(Boolean);
+  if (!phones.length) return [];
+  return (await all(env, `SELECT id FROM users WHERE phone IN (${phones.map(() => '?').join(',')})`, ...phones)).map(r => r.id);
+}
 const need = (cond, msg, status = 403) => { if (!cond) throw new HttpError(status, msg); };
 
 // Insert a ledger row only if the order is (still) in the expected status; UNIQUE(user,kind,ref) makes it once-only.
@@ -227,6 +240,7 @@ async function hCreateOrder({ req, env, user }) {
     floorOf(km), bid ? guideOf(km) : fixedOf(km), bid ? null : fixedOf(km), bid ? t + BID_MS : null, t, t).run();
   const id = res.meta.last_row_id;
   await sysMsgRun(env, id, 'تم إنشاء الطلب.');
+  await pub(env, { couriers: true }, { t: 'orders' });
   return json({ id }, 201);
 }
 const sysMsgRun = (env, id, text) => sysMsg(env, id, text).run();
@@ -287,6 +301,7 @@ async function hBid({ req, env, user, params }) {
   const ch = await q(env, `INSERT INTO bids(order_id,courier_id,price,eta,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status='bidding' AND bid_ends>?)
     ON CONFLICT(order_id,courier_id) DO UPDATE SET price=excluded.price,eta=excluded.eta,created_at=excluded.created_at`, o.id, user.id, price, eta, now(), o.id, now()).run();
   if (ch.meta.changes < 1) throw new HttpError(409, 'انتهت مهلة العروض');
+  await pub(env, { to: [o.customer_id] }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hChoose({ req, env, user, params }) {
@@ -297,12 +312,14 @@ async function hChoose({ req, env, user, params }) {
   if (!bid || bid.courier_status !== 'approved') throw bad('العرض غير صالح');
   await assertCreditOK(env, { id: bid.courier_id }, o);
   await assignOrder(env, o, { id: bid.courier_id, name: bid.name }, bid.price, bid.eta, "customer_id=? AND status='bidding'", [user.id]);
+  await pub(env, { to: [o.customer_id, bid.courier_id], couriers: true }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hInstant({ env, user, params }) {
   const o = await loadOrder(env, params[0]);
   need(o.customer_id === user.id, 'غير مصرّح', 404);
   if (await run(env, "UPDATE orders SET instant=1,updated_at=? WHERE id=? AND customer_id=? AND status='bidding' AND bid_ends>?", now(), o.id, user.id, now()) !== 1) throw new HttpError(409, 'لا يمكن تفعيل القبول الفوري الآن');
+  await pub(env, { to: [user.id], couriers: true }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hAccept({ env, user, params }) {
@@ -313,6 +330,7 @@ async function hAccept({ env, user, params }) {
   if (o.status === 'matching') await assignOrder(env, o, user, o.price, 10, "status='matching'");
   else if (o.status === 'bidding' && o.instant && now() < o.bid_ends) await assignOrder(env, o, user, o.guide, 10, "status='bidding' AND instant=1 AND bid_ends>?", [now()]);
   else throw new HttpError(409, 'الطلب لم يعد متاحاً');
+  await pub(env, { to: [o.customer_id, user.id], couriers: true }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hRebid({ env, user, params }, mode) {
@@ -323,6 +341,7 @@ async function hRebid({ env, user, params }, mode) {
   const ms = mode === 'raise' ? BID_MS : EXT_MS;
   if (await run(env, "UPDATE orders SET status='bidding',guide=?,bid_ends=?,instant=0,updated_at=? WHERE id=? AND customer_id=? AND status='nooffers'", guide, now() + ms, now(), o.id, user.id) !== 1) throw new HttpError(409, 'لا يمكن إعادة النشر الآن');
   await sysMsgRun(env, o.id, mode === 'raise' ? `رُفع السعر الاسترشادي إلى ${fmt(guide)} وأُعيد النشر.` : 'تم تمديد المهلة 60 ثانية.');
+  await pub(env, { to: [user.id], couriers: true }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function courierOrder(env, user, id) {
@@ -335,6 +354,7 @@ async function hStart({ env, user, params }) {
   const o = await courierOrder(env, user, params[0]);
   if (await run(env, "UPDATE orders SET status='buying',updated_at=? WHERE id=? AND courier_id=? AND status='assigned'", now(), o.id, user.id) !== 1) throw new HttpError(409, 'حالة الطلب لا تسمح');
   await sysMsgRun(env, o.id, o.type === 'free' ? 'بدأ المندوب الشراء.' : 'بدأ المندوب التنفيذ.');
+  await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 const isImg = s => typeof s === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length <= 800000;
@@ -356,6 +376,7 @@ async function hReceipt({ req, env, user, params }) {
   ];
   await env.DB.batch(stmts);
   await sysMsgRun(env, o.id, needsApproval ? `المندوب يطلب موافقتك: سعر الغرض في المتجر ${fmt(cost)}${o.est_value ? ` بدلاً من ${fmt(o.est_value)}` : ''}.` : 'رفع المندوب صورة الفاتورة وصورة الغرض.');
+  await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
   return json({ ok: true, needs_approval: needsApproval });
 }
 async function hDiff({ req, env, user, params }) {
@@ -368,6 +389,7 @@ async function hDiff({ req, env, user, params }) {
     : await run(env, "UPDATE orders SET diff_status='rejected',updated_at=? WHERE id=? AND customer_id=? AND status='buying' AND diff_status='pending'", now(), o.id, user.id);
   if (ch !== 1) throw new HttpError(409, 'لا يوجد طلب موافقة معلّق');
   await sysMsgRun(env, o.id, ok ? 'وافق العميل على فرق السعر.' : 'رفض العميل فرق السعر. على المندوب إعادة الإدخال بالسعر المتفق عليه.');
+  await pub(env, { to: [user.id, o.courier_id] }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hOnway({ env, user, params }) {
@@ -377,6 +399,7 @@ async function hOnway({ env, user, params }) {
     : await run(env, "UPDATE orders SET status='ontheway',purchased=1,item_cost=est_value,updated_at=? WHERE id=? AND courier_id=? AND status='buying'", now(), o.id, user.id);
   if (ch !== 1) throw new HttpError(409, o.type === 'free' ? 'وثّق الفاتورة والغرض أولاً' : 'حالة الطلب لا تسمح');
   await sysMsgRun(env, o.id, 'المندوب في الطريق إليك.');
+  await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hDeliver({ env, user, params }) {
@@ -397,6 +420,8 @@ async function hDeliver({ env, user, params }) {
   } else if (onCourier && comm > 0) stmts.push(ledgerIfOrder(env, user.id, 'commission', 'dues', comm, ref, o.id, 'delivered', o.title));
   await env.DB.batch(stmts);
   await sysMsgRun(env, o.id, 'تم تسليم الطلب. شكراً لاستخدامك Hatly Now.');
+  await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
+  await pub(env, { to: [user.id] }, { t: 'wallet' });
   return json({ ok: true });
 }
 async function hCancel({ req, env, user, params }) {
@@ -414,6 +439,8 @@ async function hCancel({ req, env, user, params }) {
   const r = await env.DB.batch(stmts);
   if (r[0].meta.changes !== 1) throw new HttpError(409, 'تغيّرت حالة الطلب. أعد المحاولة');
   await sysMsgRun(env, o.id, comp ? `أُلغي الطلب. تعويض المندوب: ${fmt(comp)}.` : 'أُلغي الطلب مجاناً.');
+  await pub(env, { to: [user.id, o.courier_id], couriers: ['bidding', 'nooffers', 'matching'].includes(o.status) }, { t: 'order', id: o.id });
+  if (comp > 0) await pub(env, { to: [o.courier_id] }, { t: 'wallet' });
   return json({ ok: true });
 }
 async function hMessage({ req, env, user, params }) {
@@ -425,6 +452,7 @@ async function hMessage({ req, env, user, params }) {
   const recent = await one(env, 'SELECT COUNT(*) n FROM messages WHERE order_id=? AND sender_id=? AND created_at>?', o.id, user.id, now() - 60000);
   if (recent.n >= 20) throw new HttpError(429, 'رسائل كثيرة. انتظر قليلاً');
   await run(env, "INSERT INTO messages(order_id,sender_id,kind,body,created_at) VALUES(?,?,'text',?,?)", o.id, user.id, text, now());
+  await pub(env, { to: [o.customer_id === user.id ? o.courier_id : o.customer_id] }, { t: 'order', id: o.id });
   return json({ ok: true });
 }
 async function hPhoto({ env, user, params }) {
@@ -452,6 +480,7 @@ async function hCourierRegister({ req, env, user }) {
   const vehicle = ['موتوسيكل', 'دراجة', 'سيارة', 'مشياً'].includes(b.vehicle) ? b.vehicle : null;
   if (!vehicle) throw bad('اختر وسيلة التوصيل');
   if (await run(env, "UPDATE users SET courier_status='pending',vehicle=? WHERE id=? AND courier_status IN ('none','rejected')", vehicle, user.id) !== 1) throw new HttpError(409, 'طلبك قيد المراجعة أو معتمد بالفعل');
+  await pub(env, { to: await adminIds(env) }, { t: 'admin' });
   return json({ ok: true });
 }
 
@@ -469,6 +498,7 @@ async function hAdminCourier({ req, env, user, params }) {
   const st = b.action === 'approve' ? 'approved' : b.action === 'reject' ? 'rejected' : null;
   if (!st) throw bad('إجراء غير صحيح');
   if (await run(env, "UPDATE users SET courier_status=? WHERE id=? AND courier_status='pending'", st, +params[0]) !== 1) throw new HttpError(409, 'لا يوجد طلب معلّق');
+  await pub(env, { to: [+params[0]] }, { t: 'me' });
   return json({ ok: true });
 }
 async function hAdminRequest({ req, env, user, params }) {
@@ -476,7 +506,7 @@ async function hAdminRequest({ req, env, user, params }) {
   const b = await body(req);
   const r = await one(env, "SELECT * FROM requests WHERE id=? AND status='pending'", +params[0]);
   if (!r) throw new HttpError(409, 'لا يوجد طلب معلّق');
-  if (b.action === 'reject') { await run(env, "UPDATE requests SET status='rejected',resolved_at=? WHERE id=? AND status='pending'", now(), r.id); return json({ ok: true }); }
+  if (b.action === 'reject') { await run(env, "UPDATE requests SET status='rejected',resolved_at=? WHERE id=? AND status='pending'", now(), r.id); await pub(env, { to: [r.user_id] }, { t: 'wallet' }); return json({ ok: true }); }
   if (b.action !== 'done') throw bad('إجراء غير صحيح');
   const bucket = r.kind === 'withdraw' ? 'withdrawable' : 'dues';
   const res = await env.DB.batch([
@@ -484,7 +514,50 @@ async function hAdminRequest({ req, env, user, params }) {
     q(env, "INSERT OR IGNORE INTO ledger(user_id,kind,bucket,amount,ref,note,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM requests WHERE id=? AND status='done')", r.user_id, r.kind, bucket, -r.amount, 'r' + r.id, null, now(), r.id),
   ]);
   if (res[0].meta.changes !== 1) throw new HttpError(409, 'تمت المعالجة بالفعل');
+  await pub(env, { to: [r.user_id] }, { t: 'wallet' });
   return json({ ok: true });
+}
+
+/* ----------------------------------------------------------------- realtime */
+async function hWs({ req, env, user }) {
+  if ((req.headers.get('upgrade') || '').toLowerCase() !== 'websocket') throw new HttpError(426, 'يلزم اتصال WebSocket');
+  const origin = req.headers.get('origin');
+  if (origin && new URL(origin).host !== new URL(req.url).host) throw new HttpError(403, 'مرفوض');
+  if (!env.HUB) throw new HttpError(503, 'الاتصال اللحظي غير مفعّل');
+  const stub = env.HUB.get(env.HUB.idFromName('main'));
+  return stub.fetch(new Request(`https://hub/connect?uid=${user.id}&c=${user.courier_status === 'approved' ? 1 : 0}`, req));
+}
+
+// One Durable Object keeps the open sockets (hibernation API: idle sockets cost nothing).
+export class Hub {
+  constructor(state) {
+    this.state = state;
+    try { state.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong')); } catch { /* not supported locally */ }
+  }
+  attach(server, uid, courier) { this.state.acceptWebSocket(server, courier ? ['u:' + uid, 'courier'] : ['u:' + uid]); }
+  broadcast({ to = [], couriers = false, ev }) {
+    const msg = JSON.stringify(ev), sent = new Set();
+    const send = ws => { if (sent.has(ws)) return; sent.add(ws); try { ws.send(msg); } catch { /* socket gone */ } };
+    for (const id of to) for (const ws of this.state.getWebSockets('u:' + id)) send(ws);
+    if (couriers) for (const ws of this.state.getWebSockets('courier')) send(ws);
+    return sent.size;
+  }
+  async fetch(req) {
+    const u = new URL(req.url);
+    if (u.pathname === '/connect') {
+      if (req.headers.get('Upgrade') !== 'websocket') return new Response('expected websocket', { status: 426 });
+      const uid = Number(u.searchParams.get('uid'));
+      if (!Number.isInteger(uid) || uid < 1) return new Response('bad request', { status: 400 });
+      const [client, server] = Object.values(new WebSocketPair());
+      this.attach(server, uid, u.searchParams.get('c') === '1');
+      return new Response(null, { status: 101, webSocket: client });
+    }
+    if (u.pathname === '/publish' && req.method === 'POST') { this.broadcast(await req.json()); return new Response('ok'); }
+    return new Response('not found', { status: 404 });
+  }
+  webSocketMessage() { /* clients only listen */ }
+  webSocketClose(ws) { try { ws.close(); } catch { /* already closed */ } }
+  webSocketError() { /* ignore */ }
 }
 
 /* ------------------------------------------------------------------- router */
@@ -492,6 +565,7 @@ const ROUTES = [
   ['POST', /^\/api\/auth\/request$/, hAuthRequest, false],
   ['POST', /^\/api\/auth\/verify$/, hAuthVerify, false],
   ['POST', /^\/api\/auth\/logout$/, hLogout, false],
+  ['GET', /^\/api\/ws$/, hWs],
   ['GET', /^\/api\/me$/, hMe],
   ['POST', /^\/api\/me$/, hRename],
   ['POST', /^\/api\/courier\/register$/, hCourierRegister],
