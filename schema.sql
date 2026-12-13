@@ -1,0 +1,110 @@
+-- Hatly Now — Phase 1 schema (Cloudflare D1 / SQLite). Safe to run more than once.
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  courier_status TEXT NOT NULL DEFAULT 'none' CHECK(courier_status IN ('none','pending','approved','rejected')),
+  vehicle TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS otps(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  ip TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  used INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS otps_phone ON otps(phone, created_at);
+CREATE INDEX IF NOT EXISTS otps_ip ON otps(ip, created_at);
+CREATE TABLE IF NOT EXISTS sessions(
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE TABLE IF NOT EXISTS orders(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  customer_id INTEGER NOT NULL REFERENCES users(id),
+  type TEXT NOT NULL CHECK(type IN ('free','errand','food','store')),
+  title TEXT NOT NULL,
+  pickup TEXT NOT NULL,
+  dropoff TEXT NOT NULL,
+  km REAL NOT NULL,
+  est_value INTEGER NOT NULL DEFAULT 0,
+  pay TEXT NOT NULL CHECK(pay IN ('cash','online')),
+  status TEXT NOT NULL CHECK(status IN ('bidding','nooffers','matching','assigned','buying','ontheway','delivered','cancelled')),
+  floor INTEGER NOT NULL,
+  guide INTEGER NOT NULL,
+  price INTEGER,
+  courier_id INTEGER REFERENCES users(id),
+  eta INTEGER,
+  bid_ends INTEGER,
+  instant INTEGER NOT NULL DEFAULT 0,
+  paid INTEGER NOT NULL DEFAULT 0,
+  purchased INTEGER NOT NULL DEFAULT 0,
+  item_cost INTEGER,
+  diff_old INTEGER,
+  diff_cost INTEGER,
+  diff_status TEXT CHECK(diff_status IN ('pending','approved','rejected')),
+  cancelled_comp INTEGER,
+  rec_item INTEGER, rec_fee INTEGER, rec_comm INTEGER, rec_net INTEGER, rec_reimb INTEGER, comm_on TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  assigned_at INTEGER,
+  delivered_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id, updated_at);
+CREATE INDEX IF NOT EXISTS orders_courier ON orders(courier_id, updated_at);
+CREATE INDEX IF NOT EXISTS orders_status ON orders(status, bid_ends);
+CREATE TABLE IF NOT EXISTS bids(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  courier_id INTEGER NOT NULL REFERENCES users(id),
+  price INTEGER NOT NULL,
+  eta INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(order_id, courier_id)
+);
+CREATE TABLE IF NOT EXISTS messages(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  sender_id INTEGER REFERENCES users(id),
+  kind TEXT NOT NULL CHECK(kind IN ('text','sys')),
+  body TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_order ON messages(order_id, id);
+CREATE TABLE IF NOT EXISTS photos(
+  order_id INTEGER NOT NULL REFERENCES orders(id),
+  kind TEXT NOT NULL CHECK(kind IN ('receipt','item')),
+  data TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(order_id, kind)
+);
+-- Every money movement is an immutable ledger row; balances are SUMs, never stored.
+CREATE TABLE IF NOT EXISTS ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL,            -- earning | reimb | commission | cancel_comp | owed | withdraw | settle
+  bucket TEXT NOT NULL CHECK(bucket IN ('withdrawable','dues','owed')),
+  amount INTEGER NOT NULL,
+  ref TEXT NOT NULL,             -- o<orderId> or r<requestId>: makes each movement happen once
+  note TEXT,
+  created_at INTEGER NOT NULL,
+  UNIQUE(user_id, kind, ref)
+);
+CREATE INDEX IF NOT EXISTS ledger_user ON ledger(user_id, bucket);
+CREATE TABLE IF NOT EXISTS requests(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK(kind IN ('withdraw','settle')),
+  amount INTEGER NOT NULL CHECK(amount>0),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','done','rejected')),
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS requests_status ON requests(status, kind);
