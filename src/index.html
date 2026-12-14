@@ -91,7 +91,7 @@ const $=s=>document.querySelector(s);
 const snow=()=>Date.now()+S.off;
 const S={me:null,off:0,role:'customer',tab:'new',open:null,detail:null,list:[],avail:[],tasks:[],wallet:null,admin:null,sig:'',busy:false,dirty:false,
  login:{step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''},
- draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash'},bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'موتوسيكل',seen:{}};
+ draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash'},bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
 
 /* ---------- network ---------- */
 async function api(path,method,data){
@@ -214,7 +214,7 @@ function viewMe(){
   ${m.owed>0?`<div class="warn">عليك مستحقات إلغاء بقيمة ${fmt(m.owed)}.</div>`:''}
   <div class="sec"><h3>العمل كمندوب</h3>${cs==='approved'?`<div class="okb">أنت مندوب معتمد (${esc(m.vehicle)}). بدّل إلى وضع «مندوب» من الأعلى.</div>`
   :cs==='pending'?'<div class="warn">طلبك قيد المراجعة. سنتواصل معك على رقمك.</div>'
-  :`${cs==='rejected'?'<div class="bad2">تم رفض طلبك السابق. يمكنك التقديم من جديد.</div>':''}<label for="vh">وسيلة التوصيل</label><select id="vh" data-p="vehicle"><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>مشياً</option></select><button class="btn" data-a="register">قدّم كمندوب</button>`}</div>
+  :`${cs==='rejected'?'<div class="bad2">تم رفض طلبك السابق. يمكنك التقديم من جديد.</div>':''}<label for="vh">وسيلة التوصيل</label><select id="vh" data-p="vehicle"><option value="" disabled>اختر وسيلة التوصيل</option><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>مشياً</option></select><button class="btn" data-a="register">قدّم كمندوب</button>`}</div>
   <button class="btn sec2" data-a="logout">تسجيل الخروج</button>`;
 }
 function viewAdmin(){
@@ -332,7 +332,7 @@ const A={
   changePhone(){S.login.step='phone'},
   async verify(){const L=S.login;S.me=await post('/api/auth/verify',{phone:L.phone,code:L.code,name:L.name});connectWS();S.login={step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''};S.role='customer';S.tab='new';S.sig=''},
   async logout(){await post('/api/auth/logout');S.me=null;S.open=null;S.detail=null;S.sig=''},
-  async register(){await post('/api/courier/register',{vehicle:S.vehicle});toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
+  async register(){if(!S.vehicle)throw{msg:'اختر وسيلة التوصيل أولاً'};await post('/api/courier/register',{vehicle:S.vehicle});toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
   async create(){const d=S.draft;const j=await post('/api/orders',{type:d.type,title:d.title,pickup:d.from,dropoff:d.to,km:+d.km,est_value:+d.value||0,pay:d.pay});
     S.draft={type:d.type,title:'',from:'',to:'',km:5,value:'',pay:'cash'};S.tab='list';S.open=j.id;S.detail=null;S.sig='';window.scrollTo(0,0);toast(TYPES[d.type].bid?'تم نشر طلبك للمناديب. العروض تظهر خلال 90 ثانية.':'تم نشر طلبك. بانتظار أول مندوب متاح.')},
   async bid(d){const b=S.bidDraft[d.id]||{},o=S.detail;await post(`/api/orders/${d.id}/bid`,{price:b.price??o.guide,eta:b.eta??10});toast('تم إرسال عرضك')},

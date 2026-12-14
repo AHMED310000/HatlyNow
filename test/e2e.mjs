@@ -23,7 +23,7 @@ async function login(p, phone, name) {
 }
 await login(cust, '01011111111', 'أحمد العميل');
 await login(cour, '01022222222', 'سامي المندوب');
-await cour.click('[data-a=tab][data-v=me]'); await cour.click('[data-a=register]');
+await cour.click('[data-a=tab][data-v=me]'); await cour.selectOption('#vh', 'موتوسيكل'); await cour.click('[data-a=register]');
 await cour.waitForSelector('text=قيد المراجعة');
 env.DB.raw.exec("UPDATE users SET courier_status='approved' WHERE phone='+201022222222'");
 await cour.reload(); await cour.waitForSelector('nav');

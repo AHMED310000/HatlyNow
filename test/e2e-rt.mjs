@@ -40,7 +40,7 @@ const mk = async () => { const c = await b.newContext({ viewport: { width: 390, 
 const cust = await mk(), cour = await mk();
 async function login(p, phone, name) { await p.fill('#ph', phone); await p.click('[data-a=sendCode]'); await p.waitForSelector('#cd'); const code = (await p.innerText('.warn b')).trim(); await p.fill('#cd', code); if (await p.$('#nm')) await p.fill('#nm', name); await p.click('[data-a=verify]'); await p.waitForSelector('nav'); }
 await login(cust, '01011111111', 'عميل'); await login(cour, '01022222222', 'مندوب');
-await cour.click('[data-a=tab][data-v=me]'); await cour.click('[data-a=register]'); await cour.waitForSelector('text=قيد المراجعة');
+await cour.click('[data-a=tab][data-v=me]'); await cour.selectOption('#vh', 'موتوسيكل'); await cour.click('[data-a=register]'); await cour.waitForSelector('text=قيد المراجعة');
 await cust.waitForSelector('.dot.on', { timeout: 5000 }); console.log('customer socket live: ok');
 const t0 = Date.now();
 const t = (name, ms) => console.log(`${name}: ${ms}ms ${ms < 2500 ? 'ok' : 'SLOW'}`);
