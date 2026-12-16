@@ -2,6 +2,8 @@
 // Cloudflare Worker + D1. No dependencies.
 import INDEX_HTML from './index.html';
 import KEY_TXT from './validation-key.txt';
+import SW_JS from './sw.js';
+import ICONS from './icons.json';
 
 /* ------------------------------------------------------------------ config */
 const BID_MS = 90000, EXT_MS = 60000, RAISE = 0.12, HIGH = 500;
@@ -183,6 +185,95 @@ const ledgerIfOrder = (env, uid, kind, bucket, amount, ref, oid, status, note) =
   q(env, 'INSERT OR IGNORE INTO ledger(user_id,kind,bucket,amount,ref,note,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status=?)',
     uid, kind, bucket, amount, ref, note || null, now(), oid, status);
 
+
+/* -------------------------------------------------------------- web push */
+// Web Push (RFC 8030/8291/8292), no dependencies. The VAPID key pair is derived from APP_SECRET, so nothing extra to configure.
+const PENDING = []; let ORIGIN = 'https://hatlynow.invalid';
+const unb64u = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), c => c.charCodeAt(0));
+const P256 = { p: 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn, n: 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n,
+  gx: 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296n, gy: 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5n };
+const md = (a, m = P256.p) => ((a % m) + m) % m;
+function inv(a, m = P256.p) { let [r0, r1, s0, s1] = [md(a, m), m, 1n, 0n]; while (r1) { const q = r0 / r1; [r0, r1] = [r1, r0 - q * r1]; [s0, s1] = [s1, s0 - q * s1]; } return md(s0, m); }
+function padd(P, Q) {
+  if (!P) return Q; if (!Q) return P;
+  const { p } = P256; let l;
+  if (P[0] === Q[0]) { if (md(P[1] + Q[1]) === 0n) return null; l = md(3n * P[0] * P[0] - 3n) * inv(2n * P[1]) % p; } else l = md(Q[1] - P[1]) * inv(Q[0] - P[0]) % p;
+  const x = md(l * l - P[0] - Q[0]); return [x, md(l * (P[0] - x) - P[1])];
+}
+function pmul(k, P) { let R = null; while (k > 0n) { if (k & 1n) R = padd(R, P); P = padd(P, P); k >>= 1n; } return R; }
+const be32 = n => { const o = new Uint8Array(32); let x = n; for (let i = 31; i >= 0; i--) { o[i] = Number(x & 255n); x >>= 8n; } return o; };
+let VAPID = null;
+async function vapid(env) {
+  const sec = secret(env);
+  if (VAPID && VAPID.sec === sec) return VAPID;
+  const h = await hmac(sec, 'hatly-vapid-v1');
+  const d = BigInt('0x' + h) % (P256.n - 1n) + 1n, Q = pmul(d, [P256.gx, P256.gy]);
+  const pub = new Uint8Array(65); pub[0] = 4; pub.set(be32(Q[0]), 1); pub.set(be32(Q[1]), 33);
+  const key = await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: b64u(be32(Q[0])), y: b64u(be32(Q[1])), d: b64u(be32(d)) }, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
+  return (VAPID = { sec, key, pub: b64u(pub) });
+}
+async function vapidAuth(env, endpoint) {
+  const v = await vapid(env), j = o => b64u(enc.encode(JSON.stringify(o)));
+  const unsigned = j({ typ: 'JWT', alg: 'ES256' }) + '.' + j({ aud: new URL(endpoint).origin, exp: Math.floor(now() / 1000) + 12 * 3600, sub: ORIGIN });
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, v.key, enc.encode(unsigned));
+  return `vapid t=${unsigned}.${b64u(new Uint8Array(sig))}, k=${v.pub}`;
+}
+async function hkdf(ikm, salt, info, len) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, len * 8));
+}
+async function encryptPush(sub, payload) {
+  const ua = unb64u(sub.p256dh), auth = unb64u(sub.auth);
+  const eph = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+  const uaKey = await crypto.subtle.importKey('raw', ua, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(shared, auth, new Uint8Array([...enc.encode('WebPush: info\0'), ...ua, ...asPub]), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(ikm, salt, enc.encode('Content-Encoding: aes128gcm\0'), 16), nonce = await hkdf(ikm, salt, enc.encode('Content-Encoding: nonce\0'), 12);
+  const aes = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, aes, new Uint8Array([...enc.encode(payload), 2])));
+  const hdr = new Uint8Array(21 + 65); hdr.set(salt, 0); new DataView(hdr.buffer).setUint32(16, 4096); hdr[20] = 65; hdr.set(asPub, 21);
+  const out = new Uint8Array(hdr.length + ct.length); out.set(hdr); out.set(ct, hdr.length); return out;
+}
+async function sendOne(env, sub, payload) {
+  try {
+    const r = await fetch(sub.endpoint, { method: 'POST', headers: { 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: '86400', urgency: 'high', authorization: await vapidAuth(env, sub.endpoint) }, body: await encryptPush(sub, payload) });
+    if (r.status === 404 || r.status === 410) await run(env, 'DELETE FROM push_subs WHERE id=?', sub.id);
+    else if (!r.ok) console.error('push status', r.status);
+  } catch (e) { console.error('push failed', e && e.message); }
+}
+// Fire-and-forget (runs after the response via waitUntil). Payload is generic text only: no addresses, phones or amounts of other people.
+function push(env, ids, n) {
+  ids = [...new Set((ids || []).filter(Boolean))]; if (!ids.length) return;
+  PENDING.push((async () => {
+    try {
+      const subs = await all(env, `SELECT * FROM push_subs WHERE user_id IN (${ids.map(() => '?').join(',')})`, ...ids);
+      const payload = JSON.stringify({ title: n.title, body: n.body, tag: n.tag, url: n.url || '/' });
+      await Promise.all(subs.map(x => sendOne(env, x, payload)));
+    } catch (e) { console.error('push error', e && e.message); }
+  })());
+}
+const ordUrl = id => '/?o=' + id;
+async function hPushKey({ env }) { return json({ key: (await vapid(env)).pub }); }
+async function hPushSub({ req, env, user }) {
+  const b = await body(req), ep = String(b.endpoint || ''), k = b.keys || {};
+  if (!/^https:\/\/[^\s]{10,900}$/.test(ep) || typeof k.p256dh !== 'string' || typeof k.auth !== 'string' || k.p256dh.length > 120 || k.auth.length > 40) throw bad('اشتراك غير صحيح');
+  if (unb64u(k.p256dh).length !== 65 || unb64u(k.auth).length !== 16) throw bad('اشتراك غير صحيح');
+  await run(env, `INSERT INTO push_subs(user_id,endpoint,p256dh,auth,created_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id,p256dh=excluded.p256dh,auth=excluded.auth,created_at=excluded.created_at`, user.id, ep, k.p256dh, k.auth, now());
+  await run(env, 'DELETE FROM push_subs WHERE user_id=? AND id NOT IN (SELECT id FROM push_subs WHERE user_id=? ORDER BY id DESC LIMIT 5)', user.id, user.id);
+  return json({ ok: true });
+}
+async function hPushUnsub({ req, env, user }) {
+  const b = await body(req); await run(env, 'DELETE FROM push_subs WHERE user_id=? AND endpoint=?', user.id, String(b.endpoint || '')); return json({ ok: true });
+}
+async function notifyNearby(env, o, lat, lng, radius) {
+  const rows = await all(env, `SELECT l.user_id,l.lat,l.lng FROM locations l JOIN users u ON u.id=l.user_id WHERE u.courier_status='approved' AND l.updated_at>? AND l.user_id<>? LIMIT 200`, now() - LOC_FRESH, o.customer_id);
+  const ids = rows.filter(r => hav(r.lat, r.lng, lat, lng) <= radius).map(r => r.user_id).slice(0, 25);
+  push(env, ids, { title: 'طلب جديد قريب منك', body: o.type === 'free' || o.type === 'errand' ? 'قدّم عرضك الآن' : 'اقبل الطلب قبل غيرك', tag: 'new-order', url: ordUrl(o.id) });
+}
+
 /* ------------------------------------------------------------------ orders */
 const ORDER_SQL = `SELECT o.*,
  (SELECT 1 FROM photos p WHERE p.order_id=o.id AND p.kind='receipt') has_receipt,
@@ -274,6 +365,7 @@ async function hCreateOrder({ req, env, user }) {
   const id = res.meta.last_row_id;
   await sysMsgRun(env, id, 'تم إنشاء الطلب.');
   await pub(env, { couriers: true }, { t: 'orders' });
+  if (hasLoc) notifyNearby(env, { id, customer_id: user.id, type: b.type }, P[0], P[1], bid ? BID_RADIUS : MATCH_RADIUS);
   return json({ id }, 201);
 }
 const sysMsgRun = (env, id, text) => sysMsg(env, id, text).run();
@@ -347,6 +439,7 @@ async function hBid({ req, env, user, params }) {
     ON CONFLICT(order_id,courier_id) DO UPDATE SET price=excluded.price,eta=excluded.eta,created_at=excluded.created_at`, o.id, user.id, price, eta, now(), o.id, now()).run();
   if (ch.meta.changes < 1) throw new HttpError(409, 'انتهت مهلة العروض');
   await pub(env, { to: [o.customer_id] }, { t: 'order', id: o.id });
+  push(env, [o.customer_id], { title: 'وصلك عرض جديد', body: `عرض بسعر توصيل ${fmt(price)}`, tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hChoose({ req, env, user, params }) {
@@ -358,6 +451,7 @@ async function hChoose({ req, env, user, params }) {
   await assertCreditOK(env, { id: bid.courier_id }, o);
   await assignOrder(env, o, { id: bid.courier_id, name: bid.name }, bid.price, bid.eta, "customer_id=? AND status='bidding'", [user.id]);
   await pub(env, { to: [o.customer_id, bid.courier_id], couriers: true }, { t: 'order', id: o.id });
+  push(env, [bid.courier_id], { title: 'تم اختيار عرضك 🎉', body: 'افتح الطلب لبدء التنفيذ', tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hInstant({ env, user, params }) {
@@ -381,6 +475,7 @@ async function hAccept({ env, user, params }) {
   else if (o.status === 'bidding' && o.instant && now() < o.bid_ends) await assignOrder(env, o, user, o.guide, 10, "status='bidding' AND instant=1 AND bid_ends>?", [now()]);
   else throw new HttpError(409, 'الطلب لم يعد متاحاً');
   await pub(env, { to: [o.customer_id, user.id], couriers: true }, { t: 'order', id: o.id });
+  push(env, [o.customer_id], { title: 'تم قبول طلبك', body: `${user.name} سينفّذ طلبك`, tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hRebid({ env, user, params }, mode) {
@@ -405,6 +500,7 @@ async function hStart({ env, user, params }) {
   if (await run(env, "UPDATE orders SET status='buying',updated_at=? WHERE id=? AND courier_id=? AND status='assigned'", now(), o.id, user.id) !== 1) throw new HttpError(409, 'حالة الطلب لا تسمح');
   await sysMsgRun(env, o.id, o.type === 'free' ? 'بدأ المندوب الشراء.' : 'بدأ المندوب التنفيذ.');
   await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
+  push(env, [o.customer_id], { title: o.type === 'free' ? 'بدأ المندوب الشراء' : 'بدأ تنفيذ طلبك', body: 'تابع الطلب من التطبيق', tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 const isImg = s => typeof s === 'string' && /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length <= 800000;
@@ -427,6 +523,7 @@ async function hReceipt({ req, env, user, params }) {
   await env.DB.batch(stmts);
   await sysMsgRun(env, o.id, needsApproval ? `المندوب يطلب موافقتك: سعر الغرض في المتجر ${fmt(cost)}${o.est_value ? ` بدلاً من ${fmt(o.est_value)}` : ''}.` : 'رفع المندوب صورة الفاتورة وصورة الغرض.');
   await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
+  if (needsApproval) push(env, [o.customer_id], { title: 'مطلوب موافقتك', body: 'سعر الغرض في المتجر يختلف عن تقديرك', tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true, needs_approval: needsApproval });
 }
 async function hDiff({ req, env, user, params }) {
@@ -440,6 +537,7 @@ async function hDiff({ req, env, user, params }) {
   if (ch !== 1) throw new HttpError(409, 'لا يوجد طلب موافقة معلّق');
   await sysMsgRun(env, o.id, ok ? 'وافق العميل على فرق السعر.' : 'رفض العميل فرق السعر. على المندوب إعادة الإدخال بالسعر المتفق عليه.');
   await pub(env, { to: [user.id, o.courier_id] }, { t: 'order', id: o.id });
+  push(env, [o.courier_id], { title: ok ? 'وافق العميل على فرق السعر' : 'رفض العميل فرق السعر', body: 'افتح الطلب', tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hOnway({ env, user, params }) {
@@ -450,6 +548,7 @@ async function hOnway({ env, user, params }) {
   if (ch !== 1) throw new HttpError(409, o.type === 'free' ? 'وثّق الفاتورة والغرض أولاً' : 'حالة الطلب لا تسمح');
   await sysMsgRun(env, o.id, 'المندوب في الطريق إليك.');
   await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
+  push(env, [o.customer_id], { title: 'المندوب في الطريق إليك 🛵', body: 'تابعه على الخريطة', tag: 'o' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hDeliver({ env, user, params }) {
@@ -471,6 +570,7 @@ async function hDeliver({ env, user, params }) {
   await env.DB.batch(stmts);
   await sysMsgRun(env, o.id, 'تم تسليم الطلب. شكراً لاستخدامك Hatly Now.');
   await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
+  push(env, [o.customer_id], { title: 'تم تسليم طلبك ✅', body: 'شكراً لاستخدامك حتلي ناو', tag: 'o' + o.id, url: ordUrl(o.id) });
   await pub(env, { to: [user.id] }, { t: 'wallet' });
   return json({ ok: true });
 }
@@ -490,6 +590,7 @@ async function hCancel({ req, env, user, params }) {
   if (r[0].meta.changes !== 1) throw new HttpError(409, 'تغيّرت حالة الطلب. أعد المحاولة');
   await sysMsgRun(env, o.id, comp ? `أُلغي الطلب. تعويض المندوب: ${fmt(comp)}.` : 'أُلغي الطلب مجاناً.');
   await pub(env, { to: [user.id, o.courier_id], couriers: ['bidding', 'nooffers', 'matching'].includes(o.status) }, { t: 'order', id: o.id });
+  if (o.courier_id && user.id !== o.courier_id) push(env, [o.courier_id], { title: 'أُلغي الطلب', body: comp > 0 ? 'تم تعويضك. راجع المحفظة' : 'العميل ألغى الطلب', tag: 'o' + o.id, url: ordUrl(o.id) });
   if (comp > 0) await pub(env, { to: [o.courier_id] }, { t: 'wallet' });
   return json({ ok: true });
 }
@@ -503,6 +604,7 @@ async function hMessage({ req, env, user, params }) {
   if (recent.n >= 20) throw new HttpError(429, 'رسائل كثيرة. انتظر قليلاً');
   await run(env, "INSERT INTO messages(order_id,sender_id,kind,body,created_at) VALUES(?,?,'text',?,?)", o.id, user.id, text, now());
   await pub(env, { to: [o.customer_id === user.id ? o.courier_id : o.customer_id] }, { t: 'order', id: o.id });
+  push(env, [o.customer_id === user.id ? o.courier_id : o.customer_id], { title: 'رسالة جديدة', body: 'لديك رسالة في الطلب #' + o.id, tag: 'm' + o.id, url: ordUrl(o.id) });
   return json({ ok: true });
 }
 async function hPhoto({ env, user, params }) {
@@ -531,6 +633,7 @@ async function hCourierRegister({ req, env, user }) {
   if (!vehicle) throw bad('اختر وسيلة التوصيل');
   if (await run(env, "UPDATE users SET courier_status='pending',vehicle=? WHERE id=? AND courier_status IN ('none','rejected')", vehicle, user.id) !== 1) throw new HttpError(409, 'طلبك قيد المراجعة أو معتمد بالفعل');
   await pub(env, { to: await adminIds(env) }, { t: 'admin' });
+  push(env, await adminIds(env), { title: 'طلب مندوب جديد', body: 'بانتظار مراجعتك في الإدارة', tag: 'admin', url: '/' });
   return json({ ok: true });
 }
 
@@ -549,6 +652,7 @@ async function hAdminCourier({ req, env, user, params }) {
   if (!st) throw bad('إجراء غير صحيح');
   if (await run(env, "UPDATE users SET courier_status=? WHERE id=? AND courier_status='pending'", st, +params[0]) !== 1) throw new HttpError(409, 'لا يوجد طلب معلّق');
   await pub(env, { to: [+params[0]] }, { t: 'me' });
+  push(env, [+params[0]], { title: st === 'approved' ? 'تم اعتمادك كمندوب 🎉' : 'تم تحديث حالة طلبك', body: st === 'approved' ? 'يمكنك الآن استقبال الطلبات' : 'لم يتم قبول الطلب', tag: 'courier', url: '/' });
   return json({ ok: true });
 }
 async function hAdminRequest({ req, env, user, params }) {
@@ -626,6 +730,9 @@ const ROUTES = [
   ['POST', /^\/api\/orders$/, hCreateOrder],
   ['GET', /^\/api\/orders\/(\d+)$/, hGetOrder],
   ['POST', /^\/api\/location$/, hLocation],
+  ['GET', /^\/api\/push\/key$/, hPushKey],
+  ['POST', /^\/api\/push\/sub$/, hPushSub],
+  ['POST', /^\/api\/push\/unsub$/, hPushUnsub],
   ['GET', /^\/api\/orders\/(\d+)\/loc$/, hOrderLoc],
   ['GET', /^\/api\/orders\/(\d+)\/photo\/(\w+)$/, hPhoto],
   ['POST', /^\/api\/orders\/(\d+)\/bid$/, hBid],
@@ -650,6 +757,11 @@ async function route(req, env) {
   const url = new URL(req.url), p = url.pathname, m = req.method;
   if (m === 'GET' && (p === '/' || p === '/index.html')) return new Response(INDEX_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', ...SEC } });
   if (m === 'GET' && p === '/validation-key.txt') return new Response(KEY_TXT, { headers: { 'content-type': 'text/plain; charset=utf-8', ...SEC } });
+  if (m === 'GET' && p === '/sw.js') return new Response(SW_JS, { headers: { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'service-worker-allowed': '/', ...SEC } });
+  if (m === 'GET' && p === '/manifest.webmanifest') return json({ name: 'حتلي ناو', short_name: 'حتلي ناو', lang: 'ar', dir: 'rtl', start_url: '/', display: 'standalone', background_color: '#c2410c', theme_color: '#c2410c',
+    icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' }] }, 200, { 'content-type': 'application/manifest+json', 'cache-control': 'public, max-age=3600' });
+  const ic = m === 'GET' && p.match(/^\/icon-(192|512)\.png$/);
+  if (ic) return new Response(Uint8Array.from(atob(ICONS[ic[1]]), c => c.charCodeAt(0)), { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400', ...SEC } });
   if (!p.startsWith('/api/')) return new Response('Not found', { status: 404 });
   if (m !== 'GET') {
     const origin = req.headers.get('origin');
@@ -671,8 +783,9 @@ async function route(req, env) {
 }
 
 export default {
-  async fetch(req, env) {
-    try { return await route(req, env); }
+  async fetch(req, env, ctx) {
+    ORIGIN = new URL(req.url).origin;
+    try { const r = await route(req, env); if (PENDING.length) { const w = Promise.allSettled(PENDING.splice(0)); if (ctx && ctx.waitUntil) ctx.waitUntil(w); else await w; } return r; }
     catch (e) {
       if (e instanceof HttpError) return json({ error: e.msg, ...(e.extra || {}) }, e.status);
       console.error(e && e.stack || e);
