@@ -73,6 +73,7 @@ nav button.on{color:var(--pri)}
 .login .brand{font-size:30px;text-align:center;margin-bottom:6px}.login p{text-align:center;color:var(--mut);margin:0 0 18px}
 input[dir=ltr]{text-align:left}
 .cd{font-variant-numeric:tabular-nums}
+.mapbox{height:260px;border-radius:12px;overflow:hidden;position:relative;z-index:0;isolation:isolate;background:var(--pri-soft);margin-bottom:8px}.leaflet-container{z-index:0;font-family:inherit}.pin{font-size:24px;line-height:1;text-align:center;filter:drop-shadow(0 1px 2px #0006)}.mapph{display:flex;align-items:center;justify-content:center;height:100%;color:var(--mut)}
 .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--mut);margin-inline-start:6px;vertical-align:middle}.dot.on{background:var(--ok)}
 </style>
 </head>
@@ -91,7 +92,7 @@ const $=s=>document.querySelector(s);
 const snow=()=>Date.now()+S.off;
 const S={me:null,off:0,role:'customer',tab:'new',open:null,detail:null,list:[],avail:[],tasks:[],wallet:null,admin:null,sig:'',busy:false,dirty:false,
  login:{step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''},
- draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash'},bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
+ draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'},cl:{},mv:null,leaf:null,shareOn:false,locOn:false,bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
 
 /* ---------- network ---------- */
 async function api(path,method,data){
@@ -165,6 +166,7 @@ function guideHTML(){
   if(+d.value>=hv)h+=`<div class="warn">قيمة الطلب مرتفعة (${fmt(hv)} فأكثر): ${S.me.config.online_enabled?'الدفع الإلكتروني إلزامي.':'تتطلب دفعاً إلكترونياً وهو غير مفعّل بعد.'}</div>`;
   return h;
 }
+function kmHTML(){const d=S.draft;return d.pl&&d.dl?`<div class="kv"><span>المسافة (محسوبة من الخريطة)</span><b>${d.km} كم</b></div>`:`<label for="f4">المسافة التقريبية (كم)</label><input type="number" id="f4" inputmode="decimal" min="1" max="30" data-p="draft.km" data-live="guide" value="${esc(d.km)}">${S.leaf==='fail'?'':'<div class="mut">أو حدّد الاستلام والتسليم على الخريطة لحساب المسافة تلقائياً.</div>'}`}
 function viewNew(){
   const d=S.draft,on=S.me.config.online_enabled;
   return `<h2>طلب جديد</h2>${S.me.owed>0?`<div class="warn">عليك مستحقات إلغاء سابقة بقيمة ${fmt(S.me.owed)}.</div>`:''}<div class="sec">
@@ -173,8 +175,10 @@ function viewNew(){
   <textarea id="f1" maxlength="300" data-p="draft.title" placeholder="مثال: علبة أدوية من صيدلية قريبة">${esc(d.title)}</textarea>
   <label for="f2">موقع الاستلام</label><input type="text" id="f2" maxlength="200" data-p="draft.from" value="${esc(d.from)}" placeholder="اسم المتجر أو العنوان">
   <label for="f3">موقع التسليم</label><input type="text" id="f3" maxlength="200" data-p="draft.to" value="${esc(d.to)}" placeholder="عنوانك">
-  <div class="two"><div><label for="f4">المسافة التقريبية (كم)</label><input type="number" id="f4" inputmode="decimal" min="1" max="30" data-p="draft.km" data-live="guide" value="${esc(d.km)}"></div>
-  <div><label for="f5">قيمة المشتريات التقديرية (ج.م)</label><input type="number" id="f5" inputmode="numeric" min="0" data-p="draft.value" data-live="guide" value="${esc(d.value)}"></div></div>
+  ${S.leaf==='fail'?'':`<label>حدّد المكان على الخريطة</label><div class="opts"><label class="opt"><input type="radio" name="pm" value="pickup" data-p="draft.pm" ${d.pm==='pickup'?'checked':''}> 📍 الاستلام</label><label class="opt"><input type="radio" name="pm" value="drop" data-p="draft.pm" ${d.pm==='drop'?'checked':''}> 🏁 التسليم</label></div>
+  <div class="mapbox" id="pmap"><div class="mapph">جاري تحميل الخريطة…</div></div><button class="btn sec2 sm" data-a="myloc" type="button">📍 استخدم موقعي الحالي</button>`}
+  <div id="kmbox">${kmHTML()}</div>
+  <div><label for="f5">قيمة المشتريات التقديرية (ج.م)</label><input type="number" id="f5" inputmode="numeric" min="0" data-p="draft.value" data-live="guide" value="${esc(d.value)}"></div>
   <label>طريقة الدفع</label><div class="opts"><label class="opt"><input type="radio" name="pay" value="cash" data-p="draft.pay" ${d.pay==='cash'?'checked':''}> 💵 نقداً</label><label class="opt" ${on?'':'style="opacity:.5"'}><input type="radio" name="pay" value="online" data-p="draft.pay" ${d.pay==='online'?'checked':''} ${on?'':'disabled'}> 💳 إلكترونياً</label></div>
   ${on?'':'<div class="mut" style="margin-top:6px">الدفع الإلكتروني غير مفعّل بعد.</div>'}
   <div id="guide" style="margin-top:10px">${guideHTML()}</div>
@@ -182,12 +186,12 @@ function viewNew(){
 }
 function card(o,extra){
   return `<div class="card click" data-a="open" data-id="${o.id}"><div class="row"><b>${TYPES[o.type].i} ${esc(o.title)}</b><span class="chip ${stCls(o)}">${stLabel(o)}</span></div>
-  <div class="mut" style="margin-top:4px">${esc(o.pickup)} ← ${esc(o.dropoff)} · ${o.km} كم</div>
+  <div class="mut" style="margin-top:4px">${esc(o.pickup)} ← ${o.dropoff==null?'يظهر بعد القبول':esc(o.dropoff)} · ${o.km} كم${o.dist_km!=null?` · يبعد عنك ${o.dist_km} كم`:''}</div>
   <div class="row" style="margin-top:6px"><span class="mut">${TYPES[o.type].n} · ${o.pay==='cash'?'نقداً':'إلكتروني'}</span><b>${o.price?fmt(o.price):'استرشادي '+fmt(o.guide)}</b></div>${extra||''}</div>`;
 }
 const list=(a,empty,extra)=>a.length?a.map(o=>card(o,extra&&extra(o))).join(''):`<div class="empty">${empty}</div>`;
 const viewList=()=>`<h2>طلباتي</h2>${list(S.list,'لا توجد طلبات بعد.<br>أنشئ أول طلب من تبويب «طلب جديد».')}`;
-const viewAvail=()=>`<h2>الطلبات المتاحة</h2>${list(S.avail,'لا توجد طلبات مفتوحة الآن.<br>سيظهر هنا أي طلب جديد خلال ثوانٍ.',o=>o.status==='bidding'?`<div class="mut" style="margin-top:6px">الحد الأدنى: ${fmt(o.floor)} · ينتهي خلال <b class="cd" data-cd="${o.bid_ends}"></b></div>`:'')}`;
+const viewAvail=()=>`<h2>الطلبات المتاحة</h2>${S.locOn?'<div class="mut" style="margin-bottom:8px">📍 الطلبات القريبة منك فقط، الأقرب أولاً.</div>':'<button class="btn sec2 sm" data-a="shareOn">📍 فعّل موقعي لعرض الطلبات القريبة</button>'}${list(S.avail,'لا توجد طلبات مفتوحة الآن.<br>سيظهر هنا أي طلب جديد خلال ثوانٍ.',o=>o.status==='bidding'?`<div class="mut" style="margin-top:6px">الحد الأدنى: ${fmt(o.floor)} · ينتهي خلال <b class="cd" data-cd="${o.bid_ends}"></b></div>`:'')}`;
 const viewTasks=()=>`<h2>مهامي</h2>${list(S.tasks,'لا توجد مهام بعد.<br>قدّم عرضاً من تبويب «المتاحة».')}`;
 function recRows(r){
   return `<div class="kv"><span>قيمة الطلب (المشتريات)</span><span>${fmt(r.item)}</span></div><div class="kv"><span>رسوم التوصيل</span><span>${fmt(r.fee)}</span></div>
@@ -276,8 +280,8 @@ function viewOrder(o){
   const other=cust?o.courier:{name:o.customer.name,phone:o.customer.phone};
   let h=`<div style="padding-top:12px"><button class="link" data-a="back">→ رجوع</button></div>
   <div class="row"><h2 style="margin:6px 0">${T.i} ${esc(o.title)}</h2><span class="chip ${stCls(o)}">${stLabel(o)}</span></div>
-  <div class="sec">${mapSVG(o)}<div class="steps">${STEPS.map((s,k)=>`<i class="${k<=i&&o.status!=='cancelled'?'on':''}"></i>`).join('')}</div><div class="stl">${STEPS.map((s,k)=>`<span>${k===2&&o.type!=='free'?'الاستلام':s}</span>`).join('')}</div><div class="mut" style="margin-top:6px">الخريطة الحية وتتبع الموقع قادمان في المرحلة التالية.</div></div>
-  <div class="sec"><div class="kv"><span>الاستلام</span><span>${esc(o.pickup)}</span></div><div class="kv"><span>التسليم</span><span>${esc(o.dropoff)}</span></div>
+  <div class="sec">${o.pickup_loc&&S.leaf!=='fail'?'<div class="mapbox" id="omap"><div class="mapph">جاري تحميل الخريطة…</div></div>':mapSVG(o)}<div class="steps">${STEPS.map((s,k)=>`<i class="${k<=i&&o.status!=='cancelled'?'on':''}"></i>`).join('')}</div><div class="stl">${STEPS.map((s,k)=>`<span>${k===2&&o.type!=='free'?'الاستلام':s}</span>`).join('')}</div><div class="mut" style="margin-top:6px">${o.me==='courier'&&['assigned','buying','ontheway'].includes(o.status)?'📍 موقعك يُشارك مع العميل. أبقِ التطبيق مفتوحاً أثناء التوصيل.':''}</div></div>
+  <div class="sec"><div class="kv"><span>الاستلام</span><span>${esc(o.pickup)}</span></div><div class="kv"><span>التسليم</span><span>${o.dropoff==null?'يظهر بعد قبول الطلب':esc(o.dropoff)}</span></div>
   <div class="kv"><span>المسافة</span><span>${o.km} كم</span></div><div class="kv"><span>الدفع</span><span>${o.pay==='cash'?'💵 نقداً':'💳 إلكتروني'}</span></div>
   ${o.est_value?`<div class="kv"><span>قيمة المشتريات التقديرية</span><span>${fmt(o.est_value)}</span></div>`:''}
   ${o.price?`<div class="kv"><span>رسوم التوصيل</span><b>${fmt(o.price)}</b></div>`:''}
@@ -313,7 +317,7 @@ function render(){
   window.scrollTo(0,sy);
   const v=$('#vh');if(v)v.value=S.vehicle;
   const c=$('#chat');if(c)c.scrollTop=c.scrollHeight;
-  updateLive();
+  updateLive();mountMaps();
 }
 const cdDone={};
 function updateLive(){document.querySelectorAll('[data-cd]').forEach(e=>{const s=Math.max(0,Math.ceil((+e.dataset.cd-snow())/1000));e.textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');if(s===0&&!cdDone[e.dataset.cd]){cdDone[e.dataset.cd]=1;setTimeout(poll,1500)}})}
@@ -330,11 +334,13 @@ const A={
   back(){S.open=null;S.detail=null;S.cancelAsk=false;S.sig=''},
   async sendCode(){const L=S.login;const j=await post('/api/auth/request',{phone:L.phone});L.step='code';L.isNew=j.isNew;L.dbg=j.debugCode||'';L.code=''},
   changePhone(){S.login.step='phone'},
+  shareOn(){S.shareOn=true;startTrack(true)},
+  async myloc(){const p=await getPos();setPoint(S.draft.pm==='drop'?'dl':'pl',[p.coords.latitude,p.coords.longitude]);if(pmap)pmap.setView([p.coords.latitude,p.coords.longitude],15)},
   async verify(){const L=S.login;S.me=await post('/api/auth/verify',{phone:L.phone,code:L.code,name:L.name});connectWS();S.login={step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''};S.role='customer';S.tab='new';S.sig=''},
   async logout(){await post('/api/auth/logout');S.me=null;S.open=null;S.detail=null;S.sig=''},
   async register(){if(!S.vehicle)throw{msg:'اختر وسيلة التوصيل أولاً'};await post('/api/courier/register',{vehicle:S.vehicle});toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
-  async create(){const d=S.draft;const j=await post('/api/orders',{type:d.type,title:d.title,pickup:d.from,dropoff:d.to,km:+d.km,est_value:+d.value||0,pay:d.pay});
-    S.draft={type:d.type,title:'',from:'',to:'',km:5,value:'',pay:'cash'};S.tab='list';S.open=j.id;S.detail=null;S.sig='';window.scrollTo(0,0);toast(TYPES[d.type].bid?'تم نشر طلبك للمناديب. العروض تظهر خلال 90 ثانية.':'تم نشر طلبك. بانتظار أول مندوب متاح.')},
+  async create(){const d=S.draft;const j=await post('/api/orders',{type:d.type,title:d.title,pickup:d.from,dropoff:d.to,km:+d.km,est_value:+d.value||0,pay:d.pay,...(d.pl&&d.dl?{pickup_lat:d.pl[0],pickup_lng:d.pl[1],drop_lat:d.dl[0],drop_lng:d.dl[1]}:{})});
+    S.draft={type:d.type,title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'};S.tab='list';S.open=j.id;S.detail=null;S.sig='';window.scrollTo(0,0);toast(TYPES[d.type].bid?'تم نشر طلبك للمناديب. العروض تظهر خلال 90 ثانية.':'تم نشر طلبك. بانتظار أول مندوب متاح.')},
   async bid(d){const b=S.bidDraft[d.id]||{},o=S.detail;await post(`/api/orders/${d.id}/bid`,{price:b.price??o.guide,eta:b.eta??10});toast('تم إرسال عرضك')},
   async choose(d){await post(`/api/orders/${d.id}/choose`,{bid_id:+d.b})},
   async instant(d){await post(`/api/orders/${d.id}/instant`);toast('تم تفعيل القبول الفوري')},
@@ -392,20 +398,112 @@ async function onEvent(ev){
     if(S.me&&S.me.courier_status!==old){closeWS();connectWS();toast(S.me.courier_status==='approved'?'تم اعتمادك كمندوب 🎉':'تم تحديث حالة طلبك')}
     S.sig='';render();return;
   }
+  if(ev.t==='loc'){onLoc(ev);return}
   clearTimeout(rtT);rtT=setTimeout(poll,120);
 }
 async function poll(){
   if(document.hidden||S.busy||!S.me)return;
   const ch=await refresh();
+  trackSync();
   if(ch){if(typing())S.dirty=true;else render()}
   else if(S.dirty&&!typing()){S.dirty=false;render()}
+}
+
+/* ---------- maps & location ---------- */
+let pendT,pmap=null,omap=null,pmk={},ocm=null,watchId=null,lastPost=0,wake=null;
+const CAIRO=[30.0444,31.2357];
+function loadLeaflet(){
+  if(S.leaf==='ok'||S.leaf==='fail'||S.leaf==='loading')return;
+  S.leaf='loading';
+  const done=ok=>{S.leaf=ok&&window.L?'ok':'fail';if(!typing())render()};
+  const add=(css,js,sri)=>new Promise((res,rej)=>{
+    const l=document.createElement('link');l.rel='stylesheet';l.href=css;if(sri){l.integrity=sri[0];l.crossOrigin=''}document.head.appendChild(l);
+    const c=document.createElement('script');c.src=js;if(sri){c.integrity=sri[1];c.crossOrigin=''}c.onload=()=>res();c.onerror=()=>{l.remove();c.remove();rej()};document.head.appendChild(c);
+  });
+  add('https://unpkg.com/leaflet@1.9.4/dist/leaflet.css','https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',['sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=','sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo='])
+   .then(()=>done(true),()=>add('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css','https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js').then(()=>done(true),()=>done(false)));
+}
+const pin=(e)=>L.divIcon({className:'',html:`<div class="pin">${e}</div>`,iconSize:[28,28],iconAnchor:[14,26]});
+function baseMap(el){
+  const m=L.map(el,{attributionControl:true}).setView(S.mv?S.mv.c:CAIRO,S.mv?S.mv.z:11);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(m);
+  m.on('moveend',()=>{const c=m.getCenter();S.mv={c:[c.lat,c.lng],z:m.getZoom()}});
+  return m;
+}
+const kmOf=(a,b)=>{const r=x=>x*Math.PI/180,h=Math.sin(r(b[0]-a[0])/2)**2+Math.cos(r(a[0]))*Math.cos(r(b[0]))*Math.sin(r(b[1]-a[1])/2)**2;return Math.max(1,Math.round(12742*Math.asin(Math.sqrt(h))*1.3*10)/10)};
+function setPoint(k,ll){
+  const d=S.draft;d[k]=ll;
+  if(d.pl&&d.dl){d.km=kmOf(d.pl,d.dl);if(d.km>30){toast('المسافة أكبر من 30 كم');d[k]=null;d.km=5}}
+  drawPicker();const b=$('#kmbox');if(b)b.innerHTML=kmHTML();live.guide();
+}
+function drawPicker(){
+  if(!pmap)return;const d=S.draft;
+  [['pl','📍'],['dl','🏁']].forEach(([k,e])=>{if(pmk[k]){pmap.removeLayer(pmk[k]);pmk[k]=null}if(d[k])pmk[k]=L.marker(d[k],{icon:pin(e)}).addTo(pmap)});
+  if(pmk.ln){pmap.removeLayer(pmk.ln);pmk.ln=null}
+  if(d.pl&&d.dl)pmk.ln=L.polyline([d.pl,d.dl],{color:'#ea580c',dashArray:'6 6'}).addTo(pmap);
+}
+function mountMaps(){
+  if(pmap){try{pmap.remove()}catch{}pmap=null;pmk={}}
+  if(omap){try{omap.remove()}catch{}omap=null;ocm=null}
+  const pe=$('#pmap'),oe=$('#omap');
+  if(!pe&&!oe)return;
+  if(S.leaf!=='ok'){loadLeaflet();return}
+  try{
+    if(pe){pe.innerHTML='';pmap=baseMap(pe);pmap.on('click',e=>setPoint(S.draft.pm==='drop'?'dl':'pl',[e.latlng.lat,e.latlng.lng]));drawPicker();
+      const d=S.draft;if(!S.mv&&(d.pl||d.dl))pmap.setView(d.pl||d.dl,14)}
+    if(oe&&S.detail&&S.detail.pickup_loc){
+      const o=S.detail;oe.innerHTML='';omap=baseMap(oe);const pts=[o.pickup_loc];
+      L.marker(o.pickup_loc,{icon:pin('📍')}).addTo(omap);
+      if(o.drop_loc){L.marker(o.drop_loc,{icon:pin('🏁')}).addTo(omap);pts.push(o.drop_loc);L.polyline([o.pickup_loc,o.drop_loc],{color:'#ea580c',dashArray:'6 6',weight:2}).addTo(omap)}
+      const c=S.cl[o.id]||o.courier_loc;
+      if(c){ocm=L.marker([c[0],c[1]],{icon:pin('🛵')}).addTo(omap);pts.push([c[0],c[1]])}
+      omap.fitBounds(pts,{padding:[30,30],maxZoom:16});
+    }
+  }catch(e){S.leaf='fail';render()}
+}
+async function onLoc(ev){
+  if(S.open!==ev.id)return;
+  try{
+    const j=await api(`/api/orders/${ev.id}/loc`);const c=j.courier_loc;if(!c)return;
+    S.cl[ev.id]=c;
+    if(omap){if(ocm)ocm.setLatLng([c[0],c[1]]);else ocm=L.marker([c[0],c[1]],{icon:pin('🛵')}).addTo(omap)}
+  }catch{}
+}
+const getPos=()=>new Promise((res,rej)=>{
+  if(!navigator.geolocation)return rej({msg:'جهازك لا يدعم تحديد الموقع'});
+  navigator.geolocation.getCurrentPosition(res,e=>rej({msg:geoMsg(e)}),{enableHighAccuracy:true,timeout:15000,maximumAge:10000});
+});
+const geoMsg=e=>e&&e.code===1?'تم رفض إذن الموقع. فعّله من إعدادات المتصفح ثم أعد المحاولة':e&&e.code===3?'انتهت مهلة تحديد الموقع':'تعذّر تحديد موقعك';
+function startTrack(ask){
+  if(watchId!==null||!navigator.geolocation)return;
+  const send=async p=>{
+    lastPost=Date.now();
+    try{await api('/api/location','POST',{lat:p.coords.latitude,lng:p.coords.longitude,acc:p.coords.accuracy});
+      if(!S.locOn){S.locOn=true;if(S.tab==='avail'&&!S.open){S.sig='';poll()}}}catch(e){}
+  };
+  watchId=navigator.geolocation.watchPosition(p=>{
+    const w=6000-(Date.now()-lastPost);clearTimeout(pendT);
+    if(w<=0)send(p);else pendT=setTimeout(()=>{if(watchId!==null)send(p)},w);   // keep the latest fix, never drop it
+  },e=>{if(e.code===1){stopTrack();S.shareOn=false;toast(geoMsg(e))}else if(ask&&!S.locOn)toast(geoMsg(e))},{enableHighAccuracy:true,maximumAge:5000,timeout:60000});   // timeouts/unavailable are transient: keep watching
+  try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(w=>{wake=w}).catch(()=>{})}catch{}
+}
+function stopTrack(){clearTimeout(pendT);if(watchId!==null){navigator.geolocation.clearWatch(watchId);watchId=null}try{wake&&wake.release()}catch{}wake=null}
+const activeT=o=>o&&o.me==='courier'&&['assigned','buying','ontheway'].includes(o.status);
+function trackSync(){
+  const want=isCourier()&&(S.shareOn||activeT(S.detail)||S.tasks.some(activeT));
+  if(want)startTrack(false);else if(watchId!==null){stopTrack();S.locOn=false}
+}
+async function bgTasks(){
+  if(!isCourier()||document.hidden)return;
+  try{const j=await api('/api/orders?scope=tasks');S.tasks=j.orders}catch{}
+  trackSync();
 }
 
 /* ---------- boot ---------- */
 (async()=>{
   try{S.me=await api('/api/me')}catch{S.me=null}
   render();connectWS();
-  setInterval(updateLive,1000);
+  setInterval(updateLive,1000);bgTasks();setInterval(bgTasks,30000);
   setInterval(()=>{if(sock&&sock.readyState===1)try{sock.send('ping')}catch{}},25000);
   // Safety net: sockets are the fast path; polling only fills gaps (3s offline, ~20s when live).
   setInterval(()=>{ticks++;if(!S.ws||ticks%7===0)poll()},3000);

@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS orders(
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   assigned_at INTEGER,
-  delivered_at INTEGER
+  delivered_at INTEGER,
+  pickup_lat REAL, pickup_lng REAL, drop_lat REAL, drop_lng REAL
 );
 CREATE INDEX IF NOT EXISTS orders_customer ON orders(customer_id, updated_at);
 CREATE INDEX IF NOT EXISTS orders_courier ON orders(courier_id, updated_at);
@@ -108,3 +109,11 @@ CREATE TABLE IF NOT EXISTS requests(
   resolved_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS requests_status ON requests(status, kind);
+-- Phase 3: latest known position of a courier (one row per courier, no history; purged after 24h).
+CREATE TABLE IF NOT EXISTS locations(
+  user_id INTEGER PRIMARY KEY REFERENCES users(id),
+  lat REAL NOT NULL,
+  lng REAL NOT NULL,
+  acc REAL,
+  updated_at INTEGER NOT NULL
+);
