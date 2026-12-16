@@ -236,6 +236,7 @@ function viewMe(){
 function viewAdmin(){
   const A=S.admin;if(!A)return '<div class="empty">جاري التحميل…</div>';
   return `<h2>الإدارة</h2><h3>طلبات المناديب (${A.couriers.length})</h3>${A.couriers.length?A.couriers.map(c=>`<div class="card"><b>${esc(c.name)}</b> · <span dir="ltr">${esc(c.phone)}</span><div class="mut">${esc(c.vehicle)}</div><div class="two" style="margin-top:8px"><button class="btn sm" data-a="aCourier" data-id="${c.id}" data-v="approve">اعتماد</button><button class="btn sec2 sm" data-a="aCourier" data-id="${c.id}" data-v="reject">رفض</button></div></div>`).join(''):'<div class="empty">لا توجد طلبات.</div>'}
+  <h3>استردادات للعملاء (${(A.refunds||[]).length})</h3>${(A.refunds||[]).length?A.refunds.map(r=>`<div class="card"><b>رد ${fmt(r.amount)}</b> · ${esc(r.name)} · <span dir="ltr">${esc(r.phone)}</span><div class="mut">طلب #${r.order_id} · ${esc(r.reason||'')}. ارجع المبلغ من لوحة بوابة الدفع ثم اضغط «تم».</div><button class="btn sm" data-a="aRefund" data-id="${r.id}" style="margin-top:8px">تم الرد</button></div>`).join(''):'<div class="empty">لا يوجد</div>'}
   <h3>طلبات السحب والسداد (${A.requests.length})</h3>${A.requests.length?A.requests.map(r=>`<div class="card"><b>${r.kind==='withdraw'?'سحب':'سداد'} ${fmt(r.amount)}</b> · ${esc(r.name)} · <span dir="ltr">${esc(r.phone)}</span><div class="mut">${r.kind==='withdraw'?'حوّل المبلغ للمندوب ثم اضغط «تم».':'تأكد من استلام المبلغ ثم اضغط «تم».'}</div><div class="two" style="margin-top:8px"><button class="btn sm" data-a="aReq" data-id="${r.id}" data-v="done">تم</button><button class="btn sec2 sm" data-a="aReq" data-id="${r.id}" data-v="reject">رفض</button></div></div>`).join(''):'<div class="empty">لا توجد طلبات.</div>'}`;
 }
 const stageT=o=>({delivered:1,ontheway:.55,buying:o.purchased?.06:0}[o.status]||0);
@@ -267,8 +268,17 @@ function biddingBox(o){
   }
   return h+'</div>';
 }
+function payBox(o){
+  const pi=o.pay_info,cust=o.me==='customer';
+  if(cust&&o.refund)return `<div class="sec"><h3>استرداد</h3><div class="${o.refund.status==='done'?'okb':'warn'}">${o.refund.status==='done'?'تم رد':'سيتم رد'} ${fmt(o.refund.amount)} إلى وسيلة الدفع${o.refund.status==='done'?'.':' خلال أيام عمل.'}</div></div>`;
+  if(!cust||!pi||pi.due<=0)return '';
+  const sim=S.me.config.payments_mode==='sim';
+  if(S.sim&&S.sim.id===o.id)return `<div class="sec" style="border-color:var(--warn)"><h3>💳 دفع تجريبي</h3><div class="warn">هذا وضع اختبار: لن يُسحب أي مبلغ حقيقي.</div><div class="kv"><span>المبلغ</span><b>${fmt(S.sim.amount)}</b></div><button class="btn" data-a="simPay">تأكيد الدفع التجريبي</button></div>`;
+  return `<div class="sec" style="border-color:var(--warn)"><h3>💳 الدفع الإلكتروني${sim?' (تجريبي)':''}</h3><div class="kv"><span>المطلوب الآن</span><b>${fmt(pi.due)}</b></div><div class="mut">${pi.paid?`مدفوع سابقاً ${fmt(pi.paid)}. هذا فرق السعر.`:'سعر التوصيل + قيمة المشتريات. أي زيادة عن الفعلي تُرد لك.'} لن يبدأ المندوب قبل الدفع.</div><button class="btn" data-a="pay" data-id="${o.id}">ادفع ${fmt(pi.due)}</button></div>`;
+}
 function courierBox(o){
   if(o.me!=='courier'||['delivered','cancelled'].includes(o.status))return '';
+  if(o.pay_info&&o.pay_info.due>0&&['assigned','buying'].includes(o.status)&&(o.status==='assigned'||o.purchased))return `<div class="sec"><h3>إجراءات المندوب</h3><div class="warn">${o.pay_info.paid?'بانتظار دفع العميل لفرق السعر…':'بانتظار دفع العميل. سيصلك إشعار فور الدفع.'}</div></div>`;
   let h='<div class="sec"><h3>إجراءات المندوب</h3>';
   if(o.status==='assigned')h+=`<button class="btn" data-a="start" data-id="${o.id}">${o.type==='free'?'بدء الشراء':'بدء الاستلام'}</button>`;
   if(o.status==='buying'){
@@ -304,7 +314,7 @@ function viewOrder(o){
   }
   if(o.me==='viewer'&&o.status==='matching')h+=`<div class="sec"><h3>طلب بسعر ثابت</h3><div class="kv"><span>سعر التوصيل</span><b>${fmt(o.price)}</b></div><button class="btn" data-a="accept" data-id="${o.id}">قبول الطلب</button></div>`;
   if(o.diff&&o.diff.status==='pending'&&cust)h+=`<div class="sec" style="border-color:var(--warn)"><h3>طلب موافقة على فرق السعر</h3><div class="warn">السعر الفعلي في المتجر ${fmt(o.diff.cost)}${o.diff.old?` بدلاً من ${fmt(o.diff.old)}`:''}. لن يكمل المندوب إلا بعد ردّك.</div><div class="two"><button class="btn" data-a="approve" data-id="${o.id}">موافقة</button><button class="btn sec2" data-a="reject" data-id="${o.id}">رفض</button></div></div>`;
-  h+=courierBox(o);
+  h+=payBox(o)+courierBox(o);
   if(o.has_receipt||o.has_item)h+=`<div class="sec"><h3>توثيق الطلب</h3><div class="ph"><div>${o.has_receipt?`<img alt="الفاتورة" src="/api/orders/${o.id}/photo/receipt?v=${o.updated_at}">`:'🧾'}</div><div>${o.has_item?`<img alt="الغرض" src="/api/orders/${o.id}/photo/item?v=${o.updated_at}">`:'📦'}</div></div>${o.item_cost?`<div class="kv"><span>السعر الفعلي</span><b>${fmt(o.item_cost)}</b></div>`:''}</div>`;
   if(o.rec)h+=`<div class="sec"><h3>السجل المالي</h3>${recRows(o.rec)}</div>`;
   if(o.status==='cancelled')h+=`<div class="${o.cancelled_comp?'warn':'okb'}">${o.cancelled_comp?`أُلغي الطلب. تعويض المندوب: ${fmt(o.cancelled_comp)}.`:'أُلغي الطلب مجاناً.'}</div>`;
@@ -379,6 +389,9 @@ const A={
   async withdrawReq(){await post('/api/wallet/withdraw',{amount:+S.amt.withdraw});S.amt.withdraw='';toast('تم إرسال طلب السحب للمراجعة')},
   async settleReq(){await post('/api/wallet/settle',{amount:+S.amt.settle});S.amt.settle='';toast('تم إبلاغ الإدارة بالسداد')},
   async aCourier(d){await post('/api/admin/couriers/'+d.id,{action:d.v})},
+  async pay(d){const j=await post(`/api/orders/${d.id}/pay`);if(j.sim){S.sim={id:+d.id,ref:j.ref,amount:j.amount}}else if(j.url)location.href=j.url},
+  async simPay(){const r=S.sim.ref;await post(`/api/pay/sim/${r}/complete`);S.sim=null;toast('تم الدفع التجريبي ✅')},
+  async aRefund(d){await post('/api/admin/refunds/'+d.id,{action:'done'})},
   async aReq(d){await post('/api/admin/requests/'+d.id,{action:d.v})},
 };
 async function run(a,d){
