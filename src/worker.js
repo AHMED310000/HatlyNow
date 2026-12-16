@@ -14,11 +14,15 @@ const fixedOf = km => Math.round(12 + 5 * km);
 const creditLimit = env => Number(env.CREDIT_LIMIT) || 150;
 const onlineOn = env => env.PAYMENTS_SIMULATED === '1' || env.PAYMENTS_ENABLED === '1';
 const now = () => Date.now();
+const ROAD = 1.3, LOC_FRESH = 5 * 60e3, BID_RADIUS = 15, MATCH_RADIUS = 10, LOC_THROTTLE = 2000;
+const inEgypt = (lat, lng) => lat >= 21.5 && lat <= 32 && lng >= 24.5 && lng <= 37;
+const num = v => (v === null || v === undefined || v === '') ? NaN : Number(v);
+function hav(a, b, c, d) { const R = 6371, r = x => x * Math.PI / 180, dl = r(c - a), dn = r(d - b); const h = Math.sin(dl / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); }
 
 /* ----------------------------------------------------------------- helpers */
 class HttpError extends Error { constructor(status, msg, extra) { super(msg); this.status = status; this.msg = msg; this.extra = extra; } }
 const bad = m => new HttpError(400, m);
-const SEC = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY' };
+const SEC = { 'x-content-type-options': 'nosniff', 'referrer-policy': 'strict-origin-when-cross-origin', 'x-frame-options': 'DENY' };
 const json = (o, s = 200, h = {}) => new Response(JSON.stringify(o), { status: s, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...SEC, ...h } });
 const enc = new TextEncoder();
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -189,6 +193,7 @@ const ORDER_SQL = `SELECT o.*,
 async function sweep(env) {
   const t = now();
   await run(env, "UPDATE orders SET status='nooffers',updated_at=? WHERE status='bidding' AND bid_ends<=? AND NOT EXISTS(SELECT 1 FROM bids b WHERE b.order_id=orders.id)", t, t);
+  await run(env, 'DELETE FROM locations WHERE updated_at<?', t - STALE_MS);
   await run(env, "UPDATE orders SET status='cancelled',cancelled_comp=0,updated_at=? WHERE status IN ('bidding','nooffers','matching') AND updated_at<?", t, t - STALE_MS);
 }
 function compOf(o) {
@@ -196,11 +201,11 @@ function compOf(o) {
   if (o.status === 'buying' && !o.purchased) return o.price || 0;
   return (o.price || 0) + (o.item_cost || 0);
 }
-function view(o, u, extra = {}) {
+function view(o, u, extra = {}, isAdm = false) {
   const isCust = o.customer_id === u.id, isCour = o.courier_id === u.id;
   const party = isCust || isCour;
   return {
-    id: o.id, type: o.type, title: o.title, pickup: o.pickup, dropoff: o.dropoff, km: o.km, est_value: o.est_value, pay: o.pay,
+    id: o.id, type: o.type, title: o.title, pickup: o.pickup, dropoff: party || isAdm ? o.dropoff : null, pickup_loc: o.pickup_lat == null ? null : [o.pickup_lat, o.pickup_lng], drop_loc: o.drop_lat == null || !(party || isAdm) ? null : [o.drop_lat, o.drop_lng], km: o.km, est_value: o.est_value, pay: o.pay,
     status: o.status, expired: o.status === 'bidding' && now() >= o.bid_ends, floor: o.floor, guide: o.guide, price: o.price, eta: o.eta,
     bid_ends: o.bid_ends, instant: !!o.instant, purchased: !!o.purchased, item_cost: o.item_cost,
     diff: o.diff_status ? { old: o.diff_old, cost: o.diff_cost, status: o.diff_status } : null,
@@ -220,11 +225,39 @@ async function dues(env, uid) { return (await one(env, "SELECT COALESCE(SUM(amou
 function needCourier(u) { need(u.courier_status === 'approved', 'يلزم أن تكون مندوباً معتمداً'); }
 async function assertCreditOK(env, u, o) { if (o.pay === 'cash' && (await dues(env, u.id)) >= creditLimit(env)) throw new HttpError(403, 'بلغت حد المديونية النقدية. سدّد مستحقاتك أولاً'); }
 
+async function freshLoc(env, uid) {
+  const r = await one(env, 'SELECT lat,lng,acc,updated_at FROM locations WHERE user_id=? AND updated_at>?', uid, now() - LOC_FRESH);
+  return r ? [r.lat, r.lng, r.acc, r.updated_at] : null;
+}
+async function hLocation({ req, env, user }) {
+  needCourier(user);
+  const b = await body(req), lat = num(b.lat), lng = num(b.lng), acc = num(b.acc);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || !inEgypt(lat, lng)) throw bad('إحداثيات غير صحيحة');
+  const t = now();
+  const ch = await run(env, `INSERT INTO locations(user_id,lat,lng,acc,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(user_id) DO UPDATE SET lat=excluded.lat,lng=excluded.lng,acc=excluded.acc,updated_at=excluded.updated_at WHERE locations.updated_at<=?`,
+    user.id, lat, lng, Number.isFinite(acc) ? acc : null, t, t - LOC_THROTTLE);
+  if (ch === 1) {
+    const rows = await all(env, "SELECT id,customer_id FROM orders WHERE courier_id=? AND status IN ('assigned','buying','ontheway')", user.id);
+    for (const o of rows) await pub(env, { to: [o.customer_id] }, { t: 'loc', id: o.id });
+  }
+  return json({ ok: true, throttled: ch !== 1 });
+}
+async function hOrderLoc({ env, user, params }) {
+  const o = await loadOrder(env, params[0]);
+  need(o.customer_id === user.id || o.courier_id === user.id, 'غير مصرّح', 404);
+  const L = ['assigned', 'buying', 'ontheway'].includes(o.status) && o.courier_id ? await freshLoc(env, o.courier_id) : null;
+  return json({ courier_loc: L });
+}
 async function hCreateOrder({ req, env, user }) {
   const b = await body(req);
   const T = TYPES[b.type]; if (!T) throw bad('نوع الطلب غير صحيح');
   const title = str(b.title, 3, 300, 'وصف الطلب'), pickup = str(b.pickup, 2, 200, 'موقع الاستلام'), dropoff = str(b.dropoff, 2, 200, 'موقع التسليم');
-  const km = Math.round(Number(b.km) * 10) / 10; if (!(km >= 1 && km <= 30)) throw bad('المسافة من 1 إلى 30 كم');
+  const P = [b.pickup_lat, b.pickup_lng, b.drop_lat, b.drop_lng].map(num);
+  const hasLoc = P.every(Number.isFinite);
+  if (hasLoc && !(inEgypt(P[0], P[1]) && inEgypt(P[2], P[3]))) throw bad('الموقع خارج النطاق المدعوم');
+  const km = hasLoc ? Math.max(1, Math.round(hav(P[0], P[1], P[2], P[3]) * ROAD * 10) / 10) : Math.round(Number(b.km) * 10) / 10;
+  if (!(km >= 1 && km <= 30)) throw bad('المسافة من 1 إلى 30 كم');
   const val = int(b.est_value || 0, 0, 50000, 'قيمة المشتريات');
   const pay = b.pay === 'online' ? 'online' : 'cash';
   if (pay === 'online' && !onlineOn(env)) throw bad('الدفع الإلكتروني غير مفعّل بعد');
@@ -235,9 +268,9 @@ async function hCreateOrder({ req, env, user }) {
   const open = await one(env, "SELECT COUNT(*) n FROM orders WHERE customer_id=? AND status NOT IN ('delivered','cancelled')", user.id);
   if (open.n >= OPEN_ORDER_CAP) throw bad('لديك طلبات مفتوحة كثيرة. أنهِ بعضها أولاً');
   const t = now(), bid = T.bid;
-  const res = await q(env, `INSERT INTO orders(customer_id,type,title,pickup,dropoff,km,est_value,pay,status,floor,guide,price,bid_ends,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, user.id, b.type, title, pickup, dropoff, km, val, pay, bid ? 'bidding' : 'matching',
-    floorOf(km), bid ? guideOf(km) : fixedOf(km), bid ? null : fixedOf(km), bid ? t + BID_MS : null, t, t).run();
+  const res = await q(env, `INSERT INTO orders(customer_id,type,title,pickup,dropoff,km,est_value,pay,status,floor,guide,price,bid_ends,created_at,updated_at,pickup_lat,pickup_lng,drop_lat,drop_lng)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, user.id, b.type, title, pickup, dropoff, km, val, pay, bid ? 'bidding' : 'matching',
+    floorOf(km), bid ? guideOf(km) : fixedOf(km), bid ? null : fixedOf(km), bid ? t + BID_MS : null, t, t, ...(hasLoc ? P : [null, null, null, null])).run();
   const id = res.meta.last_row_id;
   await sysMsgRun(env, id, 'تم إنشاء الطلب.');
   await pub(env, { couriers: true }, { t: 'orders' });
@@ -256,7 +289,17 @@ async function hListOrders({ env, user, url }) {
     else if (scope === 'tasks') rows = await all(env, ORDER_SQL + " WHERE o.courier_id=? OR (o.status='bidding' AND EXISTS(SELECT 1 FROM bids b WHERE b.order_id=o.id AND b.courier_id=?)) ORDER BY o.updated_at DESC LIMIT 50", user.id, user.id);
     else throw bad('نطاق غير صحيح');
   }
-  return json({ orders: rows.map(o => view(o, user)), server_now: now() });
+  let list = rows.map(o => view(o, user));
+  if (scope === 'available') {
+    const L = await freshLoc(env, user.id);
+    list = list.map((v, i) => {
+      const r = rows[i];
+      if (L && r.pickup_lat != null) v.dist_km = Math.round(hav(L[0], L[1], r.pickup_lat, r.pickup_lng) * 10) / 10;
+      return v;
+    });
+    if (L) list = list.filter(v => v.dist_km == null || v.dist_km <= (v.status === 'matching' ? MATCH_RADIUS : BID_RADIUS)).sort((a, b) => (a.dist_km ?? 1e9) - (b.dist_km ?? 1e9));
+  }
+  return json({ orders: list, server_now: now(), loc: scope === 'available' ? !!(await freshLoc(env, user.id)) : undefined });
 }
 async function canSee(env, o, u) {
   if (o.customer_id === u.id || o.courier_id === u.id || isAdmin(env, u)) return true;
@@ -278,7 +321,9 @@ async function hGetOrder({ env, user, params }) {
     messages = (await all(env, 'SELECT m.id,m.sender_id,m.kind,m.body,m.created_at FROM messages m WHERE m.order_id=? ORDER BY m.id DESC LIMIT 100', o.id)).reverse()
       .map(m => ({ id: m.id, from: m.kind === 'sys' ? 'sys' : m.sender_id === o.customer_id ? 'customer' : 'courier', text: m.body, ts: m.created_at }));
   }
-  return json({ order: view(o, user, { bids, messages, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }), server_now: now() });
+  let courier_loc = null;
+  if ((isCust || isCour) && ['assigned', 'buying', 'ontheway'].includes(o.status) && o.courier_id) courier_loc = await freshLoc(env, o.courier_id);
+  return json({ order: view(o, user, { bids, messages, courier_loc, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }, isAdmin(env, user)), server_now: now() });
 }
 
 // ---- transitions
@@ -327,6 +372,11 @@ async function hAccept({ env, user, params }) {
   const o = await loadOrder(env, params[0]);
   need(o.customer_id !== user.id, 'لا يمكنك قبول طلبك');
   await assertCreditOK(env, user, o);
+  if (o.status === 'matching' && o.pickup_lat != null) {
+    const L = await freshLoc(env, user.id);
+    if (!L) throw new HttpError(409, 'فعّل مشاركة الموقع أولاً');
+    if (hav(L[0], L[1], o.pickup_lat, o.pickup_lng) > MATCH_RADIUS) throw new HttpError(403, 'الطلب بعيد عنك');
+  }
   if (o.status === 'matching') await assignOrder(env, o, user, o.price, 10, "status='matching'");
   else if (o.status === 'bidding' && o.instant && now() < o.bid_ends) await assignOrder(env, o, user, o.guide, 10, "status='bidding' AND instant=1 AND bid_ends>?", [now()]);
   else throw new HttpError(409, 'الطلب لم يعد متاحاً');
@@ -575,6 +625,8 @@ const ROUTES = [
   ['GET', /^\/api\/orders$/, hListOrders],
   ['POST', /^\/api\/orders$/, hCreateOrder],
   ['GET', /^\/api\/orders\/(\d+)$/, hGetOrder],
+  ['POST', /^\/api\/location$/, hLocation],
+  ['GET', /^\/api\/orders\/(\d+)\/loc$/, hOrderLoc],
   ['GET', /^\/api\/orders\/(\d+)\/photo\/(\w+)$/, hPhoto],
   ['POST', /^\/api\/orders\/(\d+)\/bid$/, hBid],
   ['POST', /^\/api\/orders\/(\d+)\/choose$/, hChoose],
