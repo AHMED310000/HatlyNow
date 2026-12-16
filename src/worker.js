@@ -14,7 +14,9 @@ const floorOf = km => Math.round(10 + 4 * km);
 const guideOf = km => Math.round(floorOf(km) * 1.4 / 5) * 5;
 const fixedOf = km => Math.round(12 + 5 * km);
 const creditLimit = env => Number(env.CREDIT_LIMIT) || 150;
-const onlineOn = env => env.PAYMENTS_SIMULATED === '1' || env.PAYMENTS_ENABLED === '1';
+const paymobOn = env => !!(env.PAYMOB_API_KEY && env.PAYMOB_INTEGRATION_ID && env.PAYMOB_IFRAME_ID && env.PAYMOB_HMAC);
+const provider = env => paymobOn(env) ? 'paymob' : env.PAYMENTS_SIMULATED === '1' ? 'sim' : null;
+const onlineOn = env => !!provider(env);
 const now = () => Date.now();
 const ROAD = 1.3, LOC_FRESH = 5 * 60e3, BID_RADIUS = 15, MATCH_RADIUS = 10, LOC_THROTTLE = 2000;
 const inEgypt = (lat, lng) => lat >= 21.5 && lat <= 32 && lng >= 24.5 && lng <= 37;
@@ -140,7 +142,7 @@ async function meJson(env, u) {
   return {
     id: u.id, name: u.name, phone: u.phone, courier_status: u.courier_status, vehicle: u.vehicle,
     is_admin: isAdmin(env, u), owed: b.owed,
-    config: { online_enabled: onlineOn(env), high_value: HIGH, credit_limit: creditLimit(env), bid_ms: BID_MS },
+    config: { online_enabled: onlineOn(env), payments_mode: provider(env), high_value: HIGH, credit_limit: creditLimit(env), bid_ms: BID_MS },
     server_now: now(),
   };
 }
@@ -185,6 +187,89 @@ const ledgerIfOrder = (env, uid, kind, bucket, amount, ref, oid, status, note) =
   q(env, 'INSERT OR IGNORE INTO ledger(user_id,kind,bucket,amount,ref,note,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status=?)',
     uid, kind, bucket, amount, ref, note || null, now(), oid, status);
 
+
+
+/* ---------------------------------------------------------------- payments */
+// Providers: 'paymob' (Accept hosted iframe + HMAC-signed webhook) and 'sim' (test mode, confirm button in the app).
+async function pj(url, data) {
+  const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { console.error('paymob', url, r.status, JSON.stringify(j).slice(0, 300)); throw new HttpError(502, 'تعذّر الاتصال ببوابة الدفع. حاول لاحقاً'); }
+  return j;
+}
+async function paymobCheckout(env, user, ref, amount) {
+  const B = 'https://accept.paymob.com/api', cents = amount * 100;
+  const { token } = await pj(B + '/auth/tokens', { api_key: env.PAYMOB_API_KEY });
+  const ord = await pj(B + '/ecommerce/orders', { auth_token: token, delivery_needed: false, amount_cents: cents, currency: 'EGP', merchant_order_id: ref, items: [] });
+  const na = 'NA', nm = (user.name || 'عميل').split(' ');
+  const pk = await pj(B + '/acceptance/payment_keys', { auth_token: token, amount_cents: cents, expiration: 3600, order_id: ord.id, currency: 'EGP', integration_id: Number(env.PAYMOB_INTEGRATION_ID),
+    billing_data: { apartment: na, email: 'customer@hatlynow.app', floor: na, first_name: nm[0], street: na, building: na, phone_number: user.phone, shipping_method: na, postal_code: na, city: na, country: 'EG', last_name: nm.slice(1).join(' ') || na, state: na } });
+  return `https://accept.paymob.com/api/acceptance/iframes/${encodeURIComponent(env.PAYMOB_IFRAME_ID)}?payment_token=${encodeURIComponent(pk.token)}`;
+}
+async function hPay({ env, user, params }) {
+  const o = await loadOrder(env, params[0]);
+  need(o.customer_id === user.id, 'غير مصرّح', 404);
+  const prov = provider(env); if (o.pay !== 'online' || !prov) throw bad('هذا الطلب لا يتطلب دفعاً إلكترونياً');
+  const due = dueOf(o); if (due <= 0) throw new HttpError(409, 'لا يوجد مبلغ مستحق');
+  const recent = await one(env, "SELECT COUNT(*) n FROM payments WHERE user_id=? AND created_at>?", user.id, now() - 60000);
+  if (recent.n >= 10) throw new HttpError(429, 'محاولات كثيرة. انتظر قليلاً');
+  const ref = `hn${o.id}-${b64u(crypto.getRandomValues(new Uint8Array(9)))}`;
+  await run(env, 'INSERT INTO payments(order_id,user_id,provider,ref,amount,created_at) VALUES(?,?,?,?,?,?)', o.id, user.id, prov, ref, due, now());
+  if (prov === 'sim') return json({ sim: true, ref, amount: due });
+  return json({ url: await paymobCheckout(env, user, ref, due), ref, amount: due });
+}
+// Once-only: the payments row flips pending->paid exactly once; the order is credited in the same batch (or refunded if it died meanwhile).
+async function applyPayment(env, ref, cents) {
+  const p = await one(env, 'SELECT * FROM payments WHERE ref=?', ref);
+  if (!p || p.status !== 'pending' || (cents != null && p.amount * 100 !== cents)) return false;
+  const tok = b64u(crypto.getRandomValues(new Uint8Array(9))), t = now();
+  const r = await env.DB.batch([
+    q(env, "UPDATE payments SET status='paid',paid_at=?,ext=? WHERE ref=? AND status='pending'", t, tok, ref),
+    q(env, "UPDATE orders SET paid_amount=paid_amount+?,updated_at=? WHERE id=? AND status IN ('assigned','buying','ontheway') AND EXISTS(SELECT 1 FROM payments WHERE ref=? AND ext=?)", p.amount, t, p.order_id, ref, tok),
+    q(env, "INSERT INTO refunds(order_id,user_id,amount,reason,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM payments WHERE ref=? AND ext=?) AND EXISTS(SELECT 1 FROM orders WHERE id=? AND status IN ('cancelled','delivered')) ON CONFLICT(order_id) DO UPDATE SET amount=amount+excluded.amount", p.order_id, p.user_id, p.amount, 'دفعة وصلت بعد إغلاق الطلب', t, ref, tok, p.order_id),
+  ]);
+  if (r[0].meta.changes !== 1) return false;
+  const o = await loadOrder(env, p.order_id);
+  if (r[1].meta.changes === 1) {
+    await sysMsgRun(env, o.id, `تم دفع ${fmt(p.amount)} إلكترونياً.`);
+    await pub(env, { to: [o.customer_id, o.courier_id] }, { t: 'order', id: o.id });
+    push(env, [o.courier_id], { title: 'دفع العميل ✅', body: 'يمكنك متابعة تنفيذ الطلب', tag: 'o' + o.id, url: ordUrl(o.id) });
+  } else await pub(env, { to: await adminIds(env) }, { t: 'admin' });
+  return true;
+}
+async function hSimComplete({ env, user, params }) {
+  if (provider(env) !== 'sim') throw new HttpError(404, 'غير متاح');
+  const p = await one(env, 'SELECT * FROM payments WHERE ref=?', params[0]);
+  need(p && p.user_id === user.id && p.provider === 'sim', 'غير مصرّح', 404);
+  if (!(await applyPayment(env, p.ref, null))) throw new HttpError(409, 'تم هذا الدفع من قبل أو لم يعد صالحاً');
+  return json({ ok: true });
+}
+const PM_FIELDS = ['amount_cents', 'created_at', 'currency', 'error_occured', 'has_parent_transaction', 'obj.id', 'integration_id', 'is_3d_secure', 'is_auth', 'is_capture', 'is_refunded', 'is_standalone_payment', 'is_voided', 'order.id', 'owner', 'pending', 'source_data.pan', 'source_data.sub_type', 'source_data.type', 'success'];
+const dig = (o, path) => path.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+async function paymobHmac(secretKey, obj) {
+  const msg = PM_FIELDS.map(f => { const v = f === 'obj.id' ? obj.id : dig(obj, f); return v === undefined || v === null ? '' : String(v); }).join('');
+  const k = await crypto.subtle.importKey('raw', enc.encode(secretKey), { name: 'HMAC', hash: 'SHA-512' }, false, ['sign']);
+  return hex(await crypto.subtle.sign('HMAC', k, enc.encode(msg)));
+}
+const teq = (a, b) => { if (a.length !== b.length) return false; let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i); return d === 0; };
+async function hPaymobWebhook({ req, env, url }) {
+  if (!paymobOn(env)) throw new HttpError(404, 'غير متاح');
+  const b = await body(req), obj = b && b.obj;
+  if (!obj || b.type && b.type !== 'TRANSACTION') return json({ ok: true });
+  const given = (url.searchParams.get('hmac') || '').toLowerCase();
+  if (!given || !teq(given, await paymobHmac(env.PAYMOB_HMAC, obj))) throw new HttpError(401, 'توقيع غير صحيح');
+  if (obj.success !== true || obj.pending === true || obj.is_refunded === true || obj.is_voided === true || obj.currency !== 'EGP') return json({ ok: true });
+  const ref = obj.order && obj.order.merchant_order_id;
+  if (typeof ref === 'string') await applyPayment(env, ref, Number(obj.amount_cents));
+  return json({ ok: true });
+}
+async function hAdminRefund({ req, env, user, params }) {
+  need(isAdmin(env, user), 'غير مصرّح', 404);
+  const r = await one(env, 'SELECT * FROM refunds WHERE id=?', +params[0]); if (!r) throw new HttpError(404, 'غير موجود');
+  if (await run(env, "UPDATE refunds SET status='done',resolved_at=? WHERE id=? AND status='pending'", now(), r.id) !== 1) throw new HttpError(409, 'تم من قبل');
+  push(env, [r.user_id], { title: 'تم رد مبلغ لك', body: `${fmt(r.amount)} — راجع وسيلة الدفع`, tag: 'refund' + r.id, url: ordUrl(r.order_id) });
+  return json({ ok: true });
+}
 
 /* -------------------------------------------------------------- web push */
 // Web Push (RFC 8030/8291/8292), no dependencies. The VAPID key pair is derived from APP_SECRET, so nothing extra to configure.
@@ -292,6 +377,9 @@ function compOf(o) {
   if (o.status === 'buying' && !o.purchased) return o.price || 0;
   return (o.price || 0) + (o.item_cost || 0);
 }
+// Online orders: the customer pays (delivery fee + item value) to the platform once a courier is assigned.
+const requiredOf = o => o.pay !== 'online' || !o.courier_id ? 0 : (o.price || 0) + (o.item_cost != null && o.purchased ? o.item_cost : (o.est_value || 0));
+const dueOf = o => ['assigned', 'buying', 'ontheway'].includes(o.status) ? Math.max(0, requiredOf(o) - (o.paid_amount || 0)) : 0;
 function view(o, u, extra = {}, isAdm = false) {
   const isCust = o.customer_id === u.id, isCour = o.courier_id === u.id;
   const party = isCust || isCour;
@@ -304,6 +392,7 @@ function view(o, u, extra = {}, isAdm = false) {
     me: isCust ? 'customer' : isCour ? 'courier' : 'viewer',
     customer: { name: o.customer_name, phone: party && o.courier_id ? o.customer_phone : undefined },
     courier: o.courier_id ? { id: o.courier_id, name: o.courier_name, vehicle: o.courier_vehicle, phone: party ? o.courier_phone : undefined } : null,
+    pay_info: o.pay === 'online' && o.courier_id && party ? { paid: o.paid_amount, required: requiredOf(o), due: dueOf(o) } : null,
     has_receipt: !!o.has_receipt, has_item: !!o.has_item,
     rec: o.status === 'delivered' ? { item: o.rec_item, fee: o.rec_fee, comm: o.rec_comm, net: o.rec_net, reimb: o.rec_reimb, onCourier: o.comm_on === 'courier', pay: o.pay } : null,
     ...extra,
@@ -413,15 +502,16 @@ async function hGetOrder({ env, user, params }) {
     messages = (await all(env, 'SELECT m.id,m.sender_id,m.kind,m.body,m.created_at FROM messages m WHERE m.order_id=? ORDER BY m.id DESC LIMIT 100', o.id)).reverse()
       .map(m => ({ id: m.id, from: m.kind === 'sys' ? 'sys' : m.sender_id === o.customer_id ? 'customer' : 'courier', text: m.body, ts: m.created_at }));
   }
+  const refund = isCust ? await one(env, 'SELECT amount,status FROM refunds WHERE order_id=?', o.id) : null;
   let courier_loc = null;
   if ((isCust || isCour) && ['assigned', 'buying', 'ontheway'].includes(o.status) && o.courier_id) courier_loc = await freshLoc(env, o.courier_id);
-  return json({ order: view(o, user, { bids, messages, courier_loc, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }, isAdmin(env, user)), server_now: now() });
+  return json({ order: view(o, user, { bids, messages, courier_loc, refund: refund || null, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }, isAdmin(env, user)), server_now: now() });
 }
 
 // ---- transitions
 async function assignOrder(env, o, courier, price, eta, whereExtra, extraParams = []) {
   const ch = await run(env, `UPDATE orders SET status='assigned',courier_id=?,price=?,eta=?,assigned_at=?,updated_at=?,paid=? WHERE id=? AND ${whereExtra}`,
-    courier.id, price, eta, now(), now(), o.pay === 'online' ? 1 : 0, o.id, ...extraParams);
+    courier.id, price, eta, now(), now(), 0, o.id, ...extraParams);
   if (ch !== 1) throw new HttpError(409, 'الطلب لم يعد متاحاً');
   await sysMsgRun(env, o.id, `تم إسناد الطلب إلى ${courier.name} بسعر توصيل ${fmt(price)}. وصوله المتوقع خلال ${eta} دقيقة.`);
 }
@@ -497,6 +587,7 @@ async function courierOrder(env, user, id) {
 }
 async function hStart({ env, user, params }) {
   const o = await courierOrder(env, user, params[0]);
+  if (o.pay === 'online' && dueOf(o) > 0) throw new HttpError(409, 'بانتظار دفع العميل');
   if (await run(env, "UPDATE orders SET status='buying',updated_at=? WHERE id=? AND courier_id=? AND status='assigned'", now(), o.id, user.id) !== 1) throw new HttpError(409, 'حالة الطلب لا تسمح');
   await sysMsgRun(env, o.id, o.type === 'free' ? 'بدأ المندوب الشراء.' : 'بدأ المندوب التنفيذ.');
   await pub(env, { to: [o.customer_id, user.id] }, { t: 'order', id: o.id });
@@ -542,6 +633,7 @@ async function hDiff({ req, env, user, params }) {
 }
 async function hOnway({ env, user, params }) {
   const o = await courierOrder(env, user, params[0]);
+  if (o.pay === 'online' && dueOf(o.type === 'free' ? o : { ...o, purchased: 1, item_cost: o.est_value }) > 0) throw new HttpError(409, 'بانتظار دفع فرق السعر');
   const ch = o.type === 'free'
     ? await run(env, "UPDATE orders SET status='ontheway',updated_at=? WHERE id=? AND courier_id=? AND status='buying' AND purchased=1", now(), o.id, user.id)
     : await run(env, "UPDATE orders SET status='ontheway',purchased=1,item_cost=est_value,updated_at=? WHERE id=? AND courier_id=? AND status='buying'", now(), o.id, user.id);
@@ -566,6 +658,8 @@ async function hDeliver({ env, user, params }) {
   if (o.pay === 'online') {
     stmts.push(ledgerIfOrder(env, user.id, 'earning', 'withdrawable', net, ref, o.id, 'delivered', o.title));
     if (reimb > 0) stmts.push(ledgerIfOrder(env, user.id, 'reimb', 'withdrawable', reimb, ref, o.id, 'delivered', o.title));
+    const over = (o.paid_amount || 0) - fee - item;
+    if (over > 0) stmts.push(q(env, "INSERT OR IGNORE INTO refunds(order_id,user_id,amount,reason,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status='delivered')", o.id, o.customer_id, over, 'فرق السعر عن المدفوع', t, o.id));
   } else if (onCourier && comm > 0) stmts.push(ledgerIfOrder(env, user.id, 'commission', 'dues', comm, ref, o.id, 'delivered', o.title));
   await env.DB.batch(stmts);
   await sysMsgRun(env, o.id, 'تم تسليم الطلب. شكراً لاستخدامك Hatly Now.');
@@ -581,11 +675,14 @@ async function hCancel({ req, env, user, params }) {
   const b = await body(req);
   const comp = compOf(o);
   if (Number(b.comp) !== comp) throw new HttpError(409, 'تغيّرت قيمة التعويض. راجع المبلغ الجديد', { comp });
-  const stmts = [q(env, "UPDATE orders SET status='cancelled',cancelled_comp=?,updated_at=? WHERE id=? AND customer_id=? AND status=? AND purchased=?", comp, now(), o.id, user.id, o.status, o.purchased)];
+  const stmts = [q(env, "UPDATE orders SET status='cancelled',cancelled_comp=?,updated_at=? WHERE id=? AND customer_id=? AND status=? AND purchased=? AND paid_amount=?", comp, now(), o.id, user.id, o.status, o.purchased, o.paid_amount)];
   if (comp > 0 && o.courier_id) {
     stmts.push(ledgerIfOrder(env, o.courier_id, 'cancel_comp', 'withdrawable', comp, 'o' + o.id, o.id, 'cancelled', o.title));
-    stmts.push(ledgerIfOrder(env, user.id, 'owed', 'owed', comp, 'o' + o.id, o.id, 'cancelled', o.title));
+    const owe = o.pay === 'online' ? Math.max(0, comp - o.paid_amount) : comp;   // online: compensation comes out of what was already paid
+    if (owe > 0) stmts.push(ledgerIfOrder(env, user.id, 'owed', 'owed', owe, 'o' + o.id, o.id, 'cancelled', o.title));
   }
+  const back = o.pay === 'online' ? o.paid_amount - comp : 0;
+  if (back > 0) stmts.push(q(env, "INSERT OR IGNORE INTO refunds(order_id,user_id,amount,reason,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND status='cancelled')", o.id, o.customer_id, back, 'إلغاء الطلب', now(), o.id));
   const r = await env.DB.batch(stmts);
   if (r[0].meta.changes !== 1) throw new HttpError(409, 'تغيّرت حالة الطلب. أعد المحاولة');
   await sysMsgRun(env, o.id, comp ? `أُلغي الطلب. تعويض المندوب: ${fmt(comp)}.` : 'أُلغي الطلب مجاناً.');
@@ -642,6 +739,7 @@ async function hAdminSummary({ env, user }) {
   need(isAdmin(env, user), 'غير مصرّح', 404);
   return json({
     couriers: await all(env, "SELECT id,name,phone,vehicle,created_at FROM users WHERE courier_status='pending' ORDER BY id"),
+    refunds: await all(env, "SELECT f.id,f.order_id,f.amount,f.reason,u.name,u.phone FROM refunds f JOIN users u ON u.id=f.user_id WHERE f.status='pending' ORDER BY f.id"),
     requests: await all(env, "SELECT r.id,r.kind,r.amount,r.created_at,u.name,u.phone FROM requests r JOIN users u ON u.id=r.user_id WHERE r.status='pending' ORDER BY r.id"),
   });
 }
@@ -747,6 +845,10 @@ const ROUTES = [
   ['POST', /^\/api\/orders\/(\d+)\/onway$/, hOnway],
   ['POST', /^\/api\/orders\/(\d+)\/deliver$/, hDeliver],
   ['POST', /^\/api\/orders\/(\d+)\/cancel$/, hCancel],
+  ['POST', /^\/api\/orders\/(\d+)\/pay$/, hPay],
+  ['POST', /^\/api\/pay\/sim\/([\w-]+)\/complete$/, hSimComplete],
+  ['POST', /^\/api\/pay\/paymob\/webhook$/, hPaymobWebhook, false],
+  ['POST', /^\/api\/admin\/refunds\/(\d+)$/, hAdminRefund],
   ['POST', /^\/api\/orders\/(\d+)\/messages$/, hMessage],
   ['GET', /^\/api\/admin\/summary$/, hAdminSummary],
   ['POST', /^\/api\/admin\/couriers\/(\d+)$/, hAdminCourier],

@@ -154,10 +154,13 @@ await t('online order (simulated payments): earnings + reimbursement, withdraw r
   const r = await ok('A', 'POST', '/api/orders', { type: 'free', title: 'طلب كبير', pickup: 'مكان أ', dropoff: 'مكان ب', km: 4, est_value: 600, pay: 'online' });
   await ok('D', 'POST', `/api/orders/${r.id}/bid`, { price: 36, eta: 6 });
   const bid = (await ok('A', 'GET', '/api/orders/' + r.id)).order.bids[0]; await ok('A', 'POST', `/api/orders/${r.id}/choose`, { bid_id: bid.id });
+  await fail('D', 'POST', `/api/orders/${r.id}/start`, {}, 409);   // must be paid first
+  const pay = await ok('A', 'POST', `/api/orders/${r.id}/pay`, {}); assert.equal(pay.amount, 636); await ok('A', 'POST', `/api/pay/sim/${pay.ref}/complete`, {});
   await ok('D', 'POST', `/api/orders/${r.id}/start`, {});
   const img = 'data:image/png;base64,' + Buffer.from('p').toString('base64');
   const rc = await ok('D', 'POST', `/api/orders/${r.id}/receipt`, { receipt: img, item: img, cost: 580 }); assert.equal(rc.needs_approval, false);
   await ok('D', 'POST', `/api/orders/${r.id}/onway`, {}); await ok('D', 'POST', `/api/orders/${r.id}/deliver`, {});
+  assert.equal((await ok('C', 'GET', '/api/admin/summary')).refunds.find(x => x.order_id === r.id).amount, 20);   // overpaid 600 est vs 580 actual
   const w = await ok('D', 'GET', '/api/wallet'); assert.equal(w.withdrawable, 30 + (36 - 6) + 580);
   await fail('D', 'POST', '/api/wallet/withdraw', { amount: w.withdrawable + 1 }, 400);
   await ok('D', 'POST', '/api/wallet/withdraw', { amount: 100 });
