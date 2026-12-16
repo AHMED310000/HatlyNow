@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#c2410c">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>Hatly Now</title>
 <style>
 :root{--bg:#faf7f4;--card:#fff;--ink:#1f1a17;--mut:#6b625c;--line:#e8e1db;--pri:#c2410c;--pri-ink:#fff;--pri-soft:#fff1e8;--ok:#0f766e;--ok-soft:#e3f5f2;--warn:#a16207;--warn-soft:#fef6dc;--bad:#b91c1c;--bad-soft:#fde8e8;--r:14px}
@@ -212,10 +215,19 @@ function viewWallet(){
   ${W.requests.length?`<h3>طلباتي المالية</h3>${W.requests.map(r=>`<div class="card"><div class="row"><span>${r.kind==='withdraw'?'سحب':'سداد'} ${fmt(r.amount)}</span><span class="chip ${r.status==='done'?'ok':r.status==='rejected'?'bad':'warn'}">${{pending:'قيد المراجعة',done:'تم',rejected:'مرفوض'}[r.status]}</span></div></div>`).join('')}`:''}
   <h3>السجل المالي</h3>${W.deliveries.length?W.deliveries.map(r=>`<div class="card"><b>${esc(r.title)}</b>${recRows(r)}</div>`).join(''):'<div class="empty">لا توجد عمليات بعد.</div>'}`;
 }
+function pushBox(){
+  const st=S.push,h={on:['مفعّلة ✅ ستصلك تنبيهات الطلبات حتى والتطبيق مغلق.','<button class="btn sec2" data-a="pushOff">إيقاف الإشعارات</button>'],
+   off:['فعّلها لتعرف فوراً بالعروض وحالة الطلب والرسائل.','<button class="btn" data-a="pushOn">🔔 تفعيل الإشعارات</button>'],
+   denied:['الإشعارات محظورة لهذا الموقع. فعّلها من إعدادات المتصفح ثم أعد فتح الصفحة.',''],
+   ios:['على الآيفون: اضغط زر المشاركة ثم «إضافة إلى الشاشة الرئيسية»، وافتح التطبيق من هناك لتفعيل الإشعارات.',''],
+   none:['متصفحك لا يدعم الإشعارات.','']}[st||'none'];
+  return `<div class="sec"><h3>🔔 الإشعارات</h3><div class="mut" style="margin-bottom:8px">${h[0]}</div>${h[1]}</div>`;
+}
 function viewMe(){
   const m=S.me,cs=m.courier_status;
   return `<h2>حسابي</h2><div class="sec"><div class="kv"><span>الاسم</span><b>${esc(m.name)}</b></div><div class="kv"><span>الموبايل</span><b dir="ltr">${esc(m.phone)}</b></div></div>
   ${m.owed>0?`<div class="warn">عليك مستحقات إلغاء بقيمة ${fmt(m.owed)}.</div>`:''}
+  ${pushBox()}
   <div class="sec"><h3>العمل كمندوب</h3>${cs==='approved'?`<div class="okb">أنت مندوب معتمد (${esc(m.vehicle)}). بدّل إلى وضع «مندوب» من الأعلى.</div>`
   :cs==='pending'?'<div class="warn">طلبك قيد المراجعة. سنتواصل معك على رقمك.</div>'
   :`${cs==='rejected'?'<div class="bad2">تم رفض طلبك السابق. يمكنك التقديم من جديد.</div>':''}<label for="vh">وسيلة التوصيل</label><select id="vh" data-p="vehicle"><option value="" disabled>اختر وسيلة التوصيل</option><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>مشياً</option></select><button class="btn" data-a="register">قدّم كمندوب</button>`}</div>
@@ -334,10 +346,18 @@ const A={
   back(){S.open=null;S.detail=null;S.cancelAsk=false;S.sig=''},
   async sendCode(){const L=S.login;const j=await post('/api/auth/request',{phone:L.phone});L.step='code';L.isNew=j.isNew;L.dbg=j.debugCode||'';L.code=''},
   changePhone(){S.login.step='phone'},
+  async pushOn(){
+    const perm=await Notification.requestPermission();   // first await: keeps the tap gesture
+    if(perm!=='granted'){S.push=perm==='denied'?'denied':'off';throw{msg:'لم يتم منح الإذن'}}
+    const reg=await navigator.serviceWorker.ready,{key}=await api('/api/push/key');
+    const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0))});
+    await post('/api/push/sub',sub.toJSON());S.push='on';toast('تم تفعيل الإشعارات 🔔');
+  },
+  async pushOff(){const reg=await navigator.serviceWorker.ready,sub=await reg.pushManager.getSubscription();if(sub){await post('/api/push/unsub',{endpoint:sub.endpoint});await sub.unsubscribe()}S.push='off'},
   shareOn(){S.shareOn=true;startTrack(true)},
   async myloc(){const p=await getPos();setPoint(S.draft.pm==='drop'?'dl':'pl',[p.coords.latitude,p.coords.longitude]);if(pmap)pmap.setView([p.coords.latitude,p.coords.longitude],15)},
-  async verify(){const L=S.login;S.me=await post('/api/auth/verify',{phone:L.phone,code:L.code,name:L.name});connectWS();S.login={step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''};S.role='customer';S.tab='new';S.sig=''},
-  async logout(){await post('/api/auth/logout');S.me=null;S.open=null;S.detail=null;S.sig=''},
+  async verify(){const L=S.login;S.me=await post('/api/auth/verify',{phone:L.phone,code:L.code,name:L.name});connectWS();initPush();S.login={step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''};S.role='customer';S.tab='new';S.sig=''},
+  async logout(){try{const r=await navigator.serviceWorker.ready,x=await r.pushManager.getSubscription();if(x)await post('/api/push/unsub',{endpoint:x.endpoint})}catch{}S.push=S.push==='on'?'off':S.push;await post('/api/auth/logout');S.me=null;S.open=null;S.detail=null;S.sig=''},
   async register(){if(!S.vehicle)throw{msg:'اختر وسيلة التوصيل أولاً'};await post('/api/courier/register',{vehicle:S.vehicle});toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
   async create(){const d=S.draft;const j=await post('/api/orders',{type:d.type,title:d.title,pickup:d.from,dropoff:d.to,km:+d.km,est_value:+d.value||0,pay:d.pay,...(d.pl&&d.dl?{pickup_lat:d.pl[0],pickup_lng:d.pl[1],drop_lat:d.dl[0],drop_lng:d.dl[1]}:{})});
     S.draft={type:d.type,title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'};S.tab='list';S.open=j.id;S.detail=null;S.sig='';window.scrollTo(0,0);toast(TYPES[d.type].bid?'تم نشر طلبك للمناديب. العروض تظهر خلال 90 ثانية.':'تم نشر طلبك. بانتظار أول مندوب متاح.')},
@@ -499,10 +519,26 @@ async function bgTasks(){
   trackSync();
 }
 
+/* ---------- push ---------- */
+async function initPush(){
+  const ios=/iphone|ipad|ipod/i.test(navigator.userAgent)&&!navigator.standalone;
+  if(!('serviceWorker' in navigator)||!('PushManager' in window)||!('Notification' in window)){S.push=ios?'ios':'none';return}
+  try{
+    const reg=await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;
+    if(Notification.permission==='denied'){S.push='denied';return}
+    const sub=await reg.pushManager.getSubscription();
+    if(sub&&Notification.permission==='granted'){S.push='on';api('/api/push/sub','POST',sub.toJSON()).catch(()=>{})}   // re-register: keeps the server in sync
+    else S.push='off';
+  }catch{S.push='none'}
+  if(S.me&&S.tab==='me'&&!typing())render();
+}
+function openFromUrl(u){try{const id=+new URL(u,location.origin).searchParams.get('o');if(id&&S.me){S.open=id;S.detail=null;S.cancelAsk=false;S.sig='';render();poll()}}catch{}}
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',e=>{if(e.data&&e.data.open)openFromUrl(e.data.open)});
+
 /* ---------- boot ---------- */
 (async()=>{
   try{S.me=await api('/api/me')}catch{S.me=null}
-  render();connectWS();
+  render();connectWS();initPush();if(S.me&&location.search.includes('o='))openFromUrl(location.href);
   setInterval(updateLive,1000);bgTasks();setInterval(bgTasks,30000);
   setInterval(()=>{if(sock&&sock.readyState===1)try{sock.send('ping')}catch{}},25000);
   // Safety net: sockets are the fast path; polling only fills gaps (3s offline, ~20s when live).
