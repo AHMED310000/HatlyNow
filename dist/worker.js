@@ -69,7 +69,19 @@ function normPhone(s) {
 const isAdmin = (env, u) => (env.ADMIN_PHONES || '').split(',').map(normPhone).filter(Boolean).includes(u.phone);
 
 /* -------------------------------------------------------------------- auth */
+const waOn = env => !!(env.WHATSAPP_TOKEN && env.WHATSAPP_PHONE_ID && env.WHATSAPP_TEMPLATE);
+// WhatsApp Cloud API (Meta). Needs an approved *authentication* template whose body is "{{1}}" (the code); set WHATSAPP_BUTTON=0 for templates without a copy-code button.
+async function deliverWhatsApp(env, phone, code) {
+  const comps = [{ type: 'body', parameters: [{ type: 'text', text: code }] }];
+  if (env.WHATSAPP_BUTTON !== '0') comps.push({ type: 'button', sub_type: 'url', index: '0', parameters: [{ type: 'text', text: code }] });
+  const r = await fetch(`https://graph.facebook.com/${env.WHATSAPP_API_VERSION || 'v21.0'}/${encodeURIComponent(env.WHATSAPP_PHONE_ID)}/messages`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + env.WHATSAPP_TOKEN },
+    body: JSON.stringify({ messaging_product: 'whatsapp', to: phone.replace('+', ''), type: 'template', template: { name: env.WHATSAPP_TEMPLATE, language: { code: env.WHATSAPP_LANG || 'ar' }, components: comps } }),
+  });
+  if (!r.ok) { console.error('whatsapp otp failed', r.status, (await r.text().catch(() => '')).slice(0, 300)); throw new HttpError(502, 'تعذّر إرسال الكود، حاول لاحقاً'); }
+}
 async function deliverOtp(env, phone, code) {
+  if (waOn(env)) return deliverWhatsApp(env, phone, code);
   if (!env.OTP_WEBHOOK_URL) throw new HttpError(503, 'خدمة إرسال الكود غير مفعّلة بعد');
   const r = await fetch(env.OTP_WEBHOOK_URL, {
     method: 'POST',
