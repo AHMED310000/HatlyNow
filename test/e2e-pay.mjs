@@ -12,7 +12,7 @@ const { chromium } = require('playwright');
 const socks = []; let pendingConnect = null;
 const state = { acceptWebSocket(ws, tags) { socks.push({ ws, tags }); }, getWebSockets: tag => socks.filter(s => s.tags.includes(tag)).map(s => s.ws), setWebSocketAutoResponse() {} };
 const hub = new Hub(state);
-const env = { DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', PAYMENTS_SIMULATED: '1', ADMIN_PHONES: '01000000003',
+const env = { KYC_REQUIRED: '0', DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', PAYMENTS_SIMULATED: '1', ADMIN_PHONES: '01000000003',
   HUB: { idFromName: n => n, get: () => ({ fetch: async (a, b) => {
     if (a instanceof Request) { pendingConnect = new URL(a.url); return new Response('connected'); }
     hub.broadcast(JSON.parse(b.body)); return new Response('ok');

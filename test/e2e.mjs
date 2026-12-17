@@ -4,7 +4,7 @@ import { makeDB } from './d1shim.mjs';
 import worker from '../dist/worker.js';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
-const env = { DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: '01000000003', CREDIT_LIMIT: '150' };
+const env = { KYC_REQUIRED: '0', DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: '01000000003', CREDIT_LIMIT: '150' };
 const srv = createServer(async (req, res) => {
   const chunks = []; for await (const c of req) chunks.push(c);
   const r = await worker.fetch(new Request('http://localhost:8788' + req.url, { method: req.method, headers: req.headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : Buffer.concat(chunks) }), env);

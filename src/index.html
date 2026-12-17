@@ -95,7 +95,7 @@ const $=s=>document.querySelector(s);
 const snow=()=>Date.now()+S.off;
 const S={me:null,off:0,role:'customer',tab:'new',open:null,detail:null,list:[],avail:[],tasks:[],wallet:null,admin:null,sig:'',busy:false,dirty:false,
  login:{step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''},
- draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'},cl:{},mv:null,leaf:null,shareOn:false,locOn:false,bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
+ draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'},cl:{},kyc:{},nid:'',rej:{},mv:null,leaf:null,shareOn:false,locOn:false,bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
 
 /* ---------- network ---------- */
 async function api(path,method,data){
@@ -223,6 +223,7 @@ function pushBox(){
    none:['متصفحك لا يدعم الإشعارات.','']}[st||'none'];
   return `<div class="sec"><h3>🔔 الإشعارات</h3><div class="mut" style="margin-bottom:8px">${h[0]}</div>${h[1]}</div>`;
 }
+function kycDoc(k,label,cam){return `<label for="k_${k}">${label} ${S.kyc&&S.kyc[k]?'<b style="color:var(--ok,#15803d)">✓ تم الاختيار</b>':''}</label><input type="file" id="k_${k}" accept="image/*" capture="${cam}" data-p="kyc.${k}">`}
 function viewMe(){
   const m=S.me,cs=m.courier_status;
   return `<h2>حسابي</h2><div class="sec"><div class="kv"><span>الاسم</span><b>${esc(m.name)}</b></div><div class="kv"><span>الموبايل</span><b dir="ltr">${esc(m.phone)}</b></div></div>
@@ -230,12 +231,18 @@ function viewMe(){
   ${pushBox()}
   <div class="sec"><h3>العمل كمندوب</h3>${cs==='approved'?`<div class="okb">أنت مندوب معتمد (${esc(m.vehicle)}). بدّل إلى وضع «مندوب» من الأعلى.</div>`
   :cs==='pending'?'<div class="warn">طلبك قيد المراجعة. سنتواصل معك على رقمك.</div>'
-  :`${cs==='rejected'?'<div class="bad2">تم رفض طلبك السابق. يمكنك التقديم من جديد.</div>':''}<label for="vh">وسيلة التوصيل</label><select id="vh" data-p="vehicle"><option value="" disabled>اختر وسيلة التوصيل</option><option>موتوسيكل</option><option>دراجة</option><option>سيارة</option><option>مشياً</option></select><button class="btn" data-a="register">قدّم كمندوب</button>`}</div>
+  :`${cs==='rejected'?`<div class="bad2">تم رفض طلبك السابق${m.reject_reason?': '+esc(m.reject_reason):''}. يمكنك التقديم من جديد بعد التصحيح.</div>`:''}<label for="vh">وسيلة التوصيل</label><select id="vh" data-p="vehicle" data-render="1"><option value="" disabled ${S.vehicle?'':'selected'}>اختر وسيلة التوصيل</option>${['موتوسيكل','دراجة','سيارة','مشياً'].map(v=>`<option ${S.vehicle===v?'selected':''}>${v}</option>`).join('')}</select>
+  <label for="nid">الرقم القومي (14 رقماً)</label><input id="nid" dir="ltr" inputmode="numeric" maxlength="14" autocomplete="off" data-p="nid" value="${esc(S.nid)}">
+  ${kycDoc('id_front','صورة البطاقة (الوجه)','environment')}${kycDoc('id_back','صورة البطاقة (الظهر)','environment')}${kycDoc('selfie','صورة شخصية واضحة لوجهك','user')}${['موتوسيكل','سيارة'].includes(S.vehicle)?kycDoc('license','صورة رخصة القيادة','environment'):''}
+  <div class="mut" style="margin:6px 0">بياناتك وصورك تُستخدم للتحقق من هويتك فقط، يراها فريق الإدارة ولا تظهر للعملاء. العمر المطلوب 18 سنة فأكثر.</div>
+  <button class="btn" data-a="register">قدّم كمندوب</button>`}</div>
   <button class="btn sec2" data-a="logout">تسجيل الخروج</button>`;
 }
 function viewAdmin(){
   const A=S.admin;if(!A)return '<div class="empty">جاري التحميل…</div>';
-  return `<h2>الإدارة</h2><h3>طلبات المناديب (${A.couriers.length})</h3>${A.couriers.length?A.couriers.map(c=>`<div class="card"><b>${esc(c.name)}</b> · <span dir="ltr">${esc(c.phone)}</span><div class="mut">${esc(c.vehicle)}</div><div class="two" style="margin-top:8px"><button class="btn sm" data-a="aCourier" data-id="${c.id}" data-v="approve">اعتماد</button><button class="btn sec2 sm" data-a="aCourier" data-id="${c.id}" data-v="reject">رفض</button></div></div>`).join(''):'<div class="empty">لا توجد طلبات.</div>'}
+  return `<h2>الإدارة</h2><h3>طلبات المناديب (${A.couriers.length})</h3>${A.couriers.length?A.couriers.map(c=>`<div class="card"><b>${esc(c.name)}</b> · <span dir="ltr">${esc(c.phone)}</span><div class="mut">${esc(c.vehicle)}${c.national_id_last4?` · الرقم القومي ينتهي بـ <span dir="ltr">${esc(c.national_id_last4)}</span>`:''}</div>
+  ${c.docs.length?`<div class="ph">${['id_front','id_back','selfie','license'].filter(k=>c.docs.includes(k)).map(k=>`<div><a href="/api/admin/kyc/${c.id}/${k}" target="_blank" rel="noopener"><img alt="${k}" loading="lazy" src="/api/admin/kyc/${c.id}/${k}"></a><div class="mut">${({id_front:'البطاقة (وجه)',id_back:'البطاقة (ظهر)',selfie:'الشخصية',license:'الرخصة'})[k]}</div></div>`).join('')}</div>`:`<div class="warn">${A.kyc_required?'لا توجد مستندات: لا يمكن الاعتماد.':'لا توجد مستندات.'}</div>`}
+  <input data-p="rej.${c.id}" placeholder="سبب الرفض (يظهر للمتقدم)" value="${esc(S.rej[c.id]||'')}" style="margin-top:8px"><div class="two" style="margin-top:8px"><button class="btn sm" data-a="aCourier" data-id="${c.id}" data-v="approve">اعتماد</button><button class="btn sec2 sm" data-a="aCourier" data-id="${c.id}" data-v="reject">رفض</button></div></div>`).join(''):'<div class="empty">لا توجد طلبات.</div>'}
   <h3>استردادات للعملاء (${(A.refunds||[]).length})</h3>${(A.refunds||[]).length?A.refunds.map(r=>`<div class="card"><b>رد ${fmt(r.amount)}</b> · ${esc(r.name)} · <span dir="ltr">${esc(r.phone)}</span><div class="mut">طلب #${r.order_id} · ${esc(r.reason||'')}. ارجع المبلغ من لوحة بوابة الدفع ثم اضغط «تم».</div><button class="btn sm" data-a="aRefund" data-id="${r.id}" style="margin-top:8px">تم الرد</button></div>`).join(''):'<div class="empty">لا يوجد</div>'}
   <h3>طلبات السحب والسداد (${A.requests.length})</h3>${A.requests.length?A.requests.map(r=>`<div class="card"><b>${r.kind==='withdraw'?'سحب':'سداد'} ${fmt(r.amount)}</b> · ${esc(r.name)} · <span dir="ltr">${esc(r.phone)}</span><div class="mut">${r.kind==='withdraw'?'حوّل المبلغ للمندوب ثم اضغط «تم».':'تأكد من استلام المبلغ ثم اضغط «تم».'}</div><div class="two" style="margin-top:8px"><button class="btn sm" data-a="aReq" data-id="${r.id}" data-v="done">تم</button><button class="btn sec2 sm" data-a="aReq" data-id="${r.id}" data-v="reject">رفض</button></div></div>`).join(''):'<div class="empty">لا توجد طلبات.</div>'}`;
 }
@@ -368,7 +375,7 @@ const A={
   async myloc(){const p=await getPos();setPoint(S.draft.pm==='drop'?'dl':'pl',[p.coords.latitude,p.coords.longitude]);if(pmap)pmap.setView([p.coords.latitude,p.coords.longitude],15)},
   async verify(){const L=S.login;S.me=await post('/api/auth/verify',{phone:L.phone,code:L.code,name:L.name});connectWS();initPush();S.login={step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''};S.role='customer';S.tab='new';S.sig=''},
   async logout(){try{const r=await navigator.serviceWorker.ready,x=await r.pushManager.getSubscription();if(x)await post('/api/push/unsub',{endpoint:x.endpoint})}catch{}S.push=S.push==='on'?'off':S.push;await post('/api/auth/logout');S.me=null;S.open=null;S.detail=null;S.sig=''},
-  async register(){if(!S.vehicle)throw{msg:'اختر وسيلة التوصيل أولاً'};await post('/api/courier/register',{vehicle:S.vehicle});toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
+  async register(){if(!S.vehicle)throw{msg:'اختر وسيلة التوصيل أولاً'};if(!/^\d{14}$/.test(S.nid||''))throw{msg:'اكتب الرقم القومي (14 رقماً)'};const K=S.kyc||{};if(!K.id_front||!K.id_back||!K.selfie)throw{msg:'أرفق صورتي البطاقة والصورة الشخصية'};if(['موتوسيكل','سيارة'].includes(S.vehicle)&&!K.license)throw{msg:'أرفق صورة رخصة القيادة'};await post('/api/courier/register',{vehicle:S.vehicle,national_id:S.nid,...K});S.kyc={};S.nid='';toast('تم إرسال طلبك للمراجعة');S.me=await api('/api/me')},
   async create(){const d=S.draft;const j=await post('/api/orders',{type:d.type,title:d.title,pickup:d.from,dropoff:d.to,km:+d.km,est_value:+d.value||0,pay:d.pay,...(d.pl&&d.dl?{pickup_lat:d.pl[0],pickup_lng:d.pl[1],drop_lat:d.dl[0],drop_lng:d.dl[1]}:{})});
     S.draft={type:d.type,title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'};S.tab='list';S.open=j.id;S.detail=null;S.sig='';window.scrollTo(0,0);toast(TYPES[d.type].bid?'تم نشر طلبك للمناديب. العروض تظهر خلال 90 ثانية.':'تم نشر طلبك. بانتظار أول مندوب متاح.')},
   async bid(d){const b=S.bidDraft[d.id]||{},o=S.detail;await post(`/api/orders/${d.id}/bid`,{price:b.price??o.guide,eta:b.eta??10});toast('تم إرسال عرضك')},
@@ -388,7 +395,7 @@ const A={
   async doCancel(d){try{await post(`/api/orders/${d.id}/cancel`,{comp:+d.c})}catch(e){if(e.status===409)S.cancelAsk=true;throw e}S.cancelAsk=false;toast('تم إلغاء الطلب')},
   async withdrawReq(){await post('/api/wallet/withdraw',{amount:+S.amt.withdraw});S.amt.withdraw='';toast('تم إرسال طلب السحب للمراجعة')},
   async settleReq(){await post('/api/wallet/settle',{amount:+S.amt.settle});S.amt.settle='';toast('تم إبلاغ الإدارة بالسداد')},
-  async aCourier(d){await post('/api/admin/couriers/'+d.id,{action:d.v})},
+  async aCourier(d){await post('/api/admin/couriers/'+d.id,{action:d.v,reason:S.rej[d.id]||''})},
   async pay(d){const j=await post(`/api/orders/${d.id}/pay`);if(j.sim){S.sim={id:+d.id,ref:j.ref,amount:j.amount}}else if(j.url)location.href=j.url},
   async simPay(){const r=S.sim.ref;await post(`/api/pay/sim/${r}/complete`);S.sim=null;toast('تم الدفع التجريبي ✅')},
   async aRefund(d){await post('/api/admin/refunds/'+d.id,{action:'done'})},
