@@ -46,3 +46,8 @@
 - **Paymob (حقيقي):** أضف في Runtime variables: `PAYMOB_API_KEY` و `PAYMOB_INTEGRATION_ID` و `PAYMOB_IFRAME_ID` (أرقام) و `PAYMOB_HMAC` (Secret). في لوحة Paymob اجعل **Transaction processed callback** = `https://<موقعك>/api/pay/paymob/webhook` والـ **Transaction response callback** = `https://<موقعك>/`.
 - الاسترداد يدوي: ارجع المبلغ من لوحة Paymob ثم اضغط «تم الرد» في «إدارة».
 - ترحيل القاعدة: `migrations/004_payments.sql` (طُبّق على الإنتاج).
+
+## إرسال كود الدخول (OTP) — واتساب
+- الكود يُرسل عبر **WhatsApp Cloud API** عند ضبط: `WHATSAPP_TOKEN` (Secret، توكن دائم من System User) و `WHATSAPP_PHONE_ID` و `WHATSAPP_TEMPLATE` (اسم قالب مصادَق عليه من فئة Authentication ونصه `{{1}}`). اختياري: `WHATSAPP_LANG` (الافتراضي `ar`)، `WHATSAPP_BUTTON=0` لقالب بلا زر نسخ الكود، `WHATSAPP_API_VERSION`.
+- بديل عام: `OTP_WEBHOOK_URL` (+ `OTP_WEBHOOK_TOKEN`) لأي مزود SMS.
+- **قبل الإطلاق:** احذف `OTP_DEBUG` نهائياً من Runtime variables، وإلا يظهر الكود على الشاشة.
