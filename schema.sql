@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS users(
   name TEXT NOT NULL,
   courier_status TEXT NOT NULL DEFAULT 'none' CHECK(courier_status IN ('none','pending','approved','rejected')),
   vehicle TEXT,
+  national_id_hash TEXT, national_id_last4 TEXT, reject_reason TEXT,
   created_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS otps(
@@ -142,4 +143,12 @@ CREATE TABLE IF NOT EXISTS refunds(
   reason TEXT,
   created_at INTEGER NOT NULL,
   resolved_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS users_nid ON users(national_id_hash) WHERE national_id_hash IS NOT NULL;
+CREATE TABLE IF NOT EXISTS kyc_docs(
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL CHECK(kind IN ('id_front','id_back','selfie','license')),
+  data TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY(user_id,kind)
 );

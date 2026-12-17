@@ -2,7 +2,7 @@ import { makeDB } from './d1shim.mjs';
 import worker from '../dist/worker.js';
 import assert from 'node:assert/strict';
 
-const env = { DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: "01000000003", PAYMENTS_SIMULATED: '1', CREDIT_LIMIT: '60' };
+const env = { KYC_REQUIRED: '0', DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: "01000000003", PAYMENTS_SIMULATED: '1', CREDIT_LIMIT: '60' };
 const jar = {};
 async function call(who, method, path, data, hdr = {}) {
   const h = { 'content-type': 'application/json', ...hdr };

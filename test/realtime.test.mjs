@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 const events = [], connects = [];
 const env = {
-  DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: '01000000003',
+  KYC_REQUIRED: '0', DB: makeDB(), APP_SECRET: 'test-secret-test-secret', OTP_DEBUG: '1', ADMIN_PHONES: '01000000003',
   HUB: { idFromName: n => n, get: () => ({ fetch: async (a, b) => {
     if (a instanceof Request) { connects.push(a.url); return new Response('connected'); }
     events.push(JSON.parse(b.body)); return new Response('ok');

@@ -152,7 +152,7 @@ async function balances(env, uid) {
 async function meJson(env, u) {
   const b = await balances(env, u.id);
   return {
-    id: u.id, name: u.name, phone: u.phone, courier_status: u.courier_status, vehicle: u.vehicle,
+    id: u.id, name: u.name, phone: u.phone, courier_status: u.courier_status, vehicle: u.vehicle, reject_reason: u.courier_status === 'rejected' ? u.reject_reason : null,
     is_admin: isAdmin(env, u), owed: b.owed,
     config: { online_enabled: onlineOn(env), payments_mode: provider(env), high_value: HIGH, credit_limit: creditLimit(env), bid_ms: BID_MS },
     server_now: now(),
@@ -736,21 +736,58 @@ async function hRename({ req, env, user }) {
   await run(env, 'UPDATE users SET name=? WHERE id=?', str(b.name, 2, 60, 'الاسم'), user.id);
   return json({ ok: true });
 }
+const kycOn = env => env.KYC_REQUIRED !== '0';
+const KYC_KINDS = ['id_front', 'id_back', 'selfie', 'license'];
+// Egyptian national ID: 14 digits = century(2|3) YYMMDD governorate(2) serial(4) check. Returns {birth, age} or null.
+function parseNid(v) {
+  const s = String(v || '').replace(/[\u0660-\u0669]/g, d => d.charCodeAt(0) - 0x660);
+  if (!/^[23]\d{13}$/.test(s)) return null;
+  const y = (s[0] === '2' ? 1900 : 2000) + +s.slice(1, 3), mo = +s.slice(3, 5), d = +s.slice(5, 7), gov = +s.slice(7, 9);
+  const dt = new Date(Date.UTC(y, mo - 1, d)); if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+  if (!((gov >= 1 && gov <= 35) || gov === 88)) return null;
+  const n = new Date(now()); let age = n.getUTCFullYear() - y; if (n.getUTCMonth() + 1 < mo || (n.getUTCMonth() + 1 === mo && n.getUTCDate() < d)) age--;
+  return { id: s, age };
+}
 async function hCourierRegister({ req, env, user }) {
   const b = await body(req);
   const vehicle = ['موتوسيكل', 'دراجة', 'سيارة', 'مشياً'].includes(b.vehicle) ? b.vehicle : null;
   if (!vehicle) throw bad('اختر وسيلة التوصيل');
-  if (await run(env, "UPDATE users SET courier_status='pending',vehicle=? WHERE id=? AND courier_status IN ('none','rejected')", vehicle, user.id) !== 1) throw new HttpError(409, 'طلبك قيد المراجعة أو معتمد بالفعل');
+  const kyc = kycOn(env); let nid = null, hash = null, docs = [];
+  if (kyc) {
+    nid = parseNid(b.national_id); if (!nid) throw bad('الرقم القومي غير صحيح (14 رقماً)');
+    if (nid.age < 18) throw bad('يجب أن يكون عمرك 18 سنة أو أكثر');
+    for (const k of ['id_front', 'id_back', 'selfie']) if (!isImg(b[k])) throw bad('أرفق صور البطاقة (وجه وظهر) وصورة شخصية واضحة');
+    if (['موتوسيكل', 'سيارة'].includes(vehicle) && !isImg(b.license)) throw bad('أرفق صورة رخصة القيادة');
+    if (b.license && !isImg(b.license)) throw bad('صورة الرخصة غير صالحة');
+    hash = await hmac(secret(env), 'nid:' + nid.id);
+    docs = KYC_KINDS.filter(k => b[k]).map(k => [k, b[k]]);
+  }
+  let ch;
+  try {
+    ch = await run(env, "UPDATE users SET courier_status='pending',vehicle=?,reject_reason=NULL,national_id_hash=COALESCE(?,national_id_hash),national_id_last4=COALESCE(?,national_id_last4) WHERE id=? AND courier_status IN ('none','rejected')", vehicle, hash, nid ? nid.id.slice(-4) : null, user.id);
+  } catch (e) { if (/UNIQUE/i.test(String(e && e.message))) throw new HttpError(409, 'هذا الرقم القومي مسجّل لحساب آخر'); throw e; }
+  if (ch !== 1) throw new HttpError(409, 'طلبك قيد المراجعة أو تم اعتمادك بالفعل');
+  if (docs.length) await env.DB.batch([q(env, 'DELETE FROM kyc_docs WHERE user_id=?', user.id), ...docs.map(([k, d]) => q(env, 'INSERT INTO kyc_docs(user_id,kind,data,created_at) VALUES(?,?,?,?)', user.id, k, d, now()))]);
   await pub(env, { to: await adminIds(env) }, { t: 'admin' });
   push(env, await adminIds(env), { title: 'طلب مندوب جديد', body: 'بانتظار مراجعتك في الإدارة', tag: 'admin', url: '/' });
   return json({ ok: true });
+}
+async function hKycDoc({ env, user, params }) {
+  need(isAdmin(env, user), 'غير مصرّح', 404);
+  if (!KYC_KINDS.includes(params[1])) throw new HttpError(404, 'غير موجود');
+  const d = await one(env, 'SELECT data FROM kyc_docs WHERE user_id=? AND kind=?', +params[0], params[1]);
+  if (!d) throw new HttpError(404, 'غير موجود');
+  const m = /^data:(image\/[a-z]+);base64,(.*)$/.exec(d.data), bin = atob(m[2]), u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  return new Response(u8, { headers: { 'content-type': m[1], 'cache-control': 'no-store', ...SEC } });
 }
 
 /* -------------------------------------------------------------------- admin */
 async function hAdminSummary({ env, user }) {
   need(isAdmin(env, user), 'غير مصرّح', 404);
   return json({
-    couriers: await all(env, "SELECT id,name,phone,vehicle,created_at FROM users WHERE courier_status='pending' ORDER BY id"),
+    couriers: await Promise.all((await all(env, "SELECT id,name,phone,vehicle,national_id_last4,created_at FROM users WHERE courier_status='pending' ORDER BY id")).map(async c => ({ ...c, docs: (await all(env, 'SELECT kind FROM kyc_docs WHERE user_id=?', c.id)).map(d => d.kind) }))),
+    kyc_required: kycOn(env),
     refunds: await all(env, "SELECT f.id,f.order_id,f.amount,f.reason,u.name,u.phone FROM refunds f JOIN users u ON u.id=f.user_id WHERE f.status='pending' ORDER BY f.id"),
     requests: await all(env, "SELECT r.id,r.kind,r.amount,r.created_at,u.name,u.phone FROM requests r JOIN users u ON u.id=r.user_id WHERE r.status='pending' ORDER BY r.id"),
   });
@@ -760,7 +797,13 @@ async function hAdminCourier({ req, env, user, params }) {
   const b = await body(req);
   const st = b.action === 'approve' ? 'approved' : b.action === 'reject' ? 'rejected' : null;
   if (!st) throw bad('إجراء غير صحيح');
-  if (await run(env, "UPDATE users SET courier_status=? WHERE id=? AND courier_status='pending'", st, +params[0]) !== 1) throw new HttpError(409, 'لا يوجد طلب معلّق');
+  const uid = +params[0], reason = st === 'rejected' ? String(b.reason || '').trim().slice(0, 120) || null : null;
+  if (st === 'approved' && kycOn(env)) {
+    const have = (await all(env, 'SELECT kind FROM kyc_docs WHERE user_id=?', uid)).map(d => d.kind);
+    if (!['id_front', 'id_back', 'selfie'].every(k => have.includes(k))) throw new HttpError(409, 'لا يمكن الاعتماد بدون صور البطاقة والصورة الشخصية');
+  }
+  if (await run(env, "UPDATE users SET courier_status=?,reject_reason=? WHERE id=? AND courier_status='pending'", st, reason, uid) !== 1) throw new HttpError(409, 'لا يوجد طلب معلّق');
+  if (st === 'rejected') await run(env, 'DELETE FROM kyc_docs WHERE user_id=?', uid);   // data minimisation: rejected applicants' documents are not kept
   await pub(env, { to: [+params[0]] }, { t: 'me' });
   push(env, [+params[0]], { title: st === 'approved' ? 'تم اعتمادك كمندوب 🎉' : 'تم تحديث حالة طلبك', body: st === 'approved' ? 'يمكنك الآن استقبال الطلبات' : 'لم يتم قبول الطلب', tag: 'courier', url: '/' });
   return json({ ok: true });
@@ -840,6 +883,7 @@ const ROUTES = [
   ['POST', /^\/api\/orders$/, hCreateOrder],
   ['GET', /^\/api\/orders\/(\d+)$/, hGetOrder],
   ['POST', /^\/api\/location$/, hLocation],
+  ['GET', /^\/api\/admin\/kyc\/(\d+)\/(\w+)$/, hKycDoc],
   ['GET', /^\/api\/push\/key$/, hPushKey],
   ['POST', /^\/api\/push\/sub$/, hPushSub],
   ['POST', /^\/api\/push\/unsub$/, hPushUnsub],
