@@ -152,7 +152,7 @@ async function balances(env, uid) {
 async function meJson(env, u) {
   const b = await balances(env, u.id);
   return {
-    id: u.id, name: u.name, phone: u.phone, courier_status: u.courier_status, vehicle: u.vehicle, reject_reason: u.courier_status === 'rejected' ? u.reject_reason : null,
+    id: u.id, name: u.name, phone: u.phone, courier_status: u.courier_status, vehicle: u.vehicle, reject_reason: u.courier_status === 'rejected' ? u.reject_reason : null, ratings: Object.fromEntries(await Promise.all(['courier', 'customer'].map(async r => { const x = await one(env, 'SELECT ROUND(AVG(stars),1) avg, COUNT(*) n FROM ratings WHERE ratee_id=? AND role=?', u.id, r); return [r, x.n ? { avg: x.avg, n: x.n } : null]; }))),
     is_admin: isAdmin(env, u), owed: b.owed,
     config: { online_enabled: onlineOn(env), payments_mode: provider(env), high_value: HIGH, credit_limit: creditLimit(env), bid_ms: BID_MS },
     server_now: now(),
@@ -200,6 +200,24 @@ const ledgerIfOrder = (env, uid, kind, bucket, amount, ref, oid, status, note) =
     uid, kind, bucket, amount, ref, note || null, now(), oid, status);
 
 
+
+
+/* ------------------------------------------------------------------ ratings */
+const RATE_WINDOW = 7 * 86400e3;
+async function hRate({ req, env, user, params }) {
+  const o = await loadOrder(env, params[0]);
+  const isCust = o.customer_id === user.id, isCour = o.courier_id === user.id;
+  need(isCust || isCour, 'غير مصرّح', 404);
+  if (o.status !== 'delivered') throw new HttpError(409, 'يمكن التقييم بعد التسليم فقط');
+  if (now() - (o.delivered_at || 0) > RATE_WINDOW) throw new HttpError(409, 'انتهت مهلة التقييم');
+  const b = await body(req), stars = Math.round(Number(b.stars));
+  if (!(stars >= 1 && stars <= 5)) throw bad('التقييم من 1 إلى 5');
+  const comment = b.comment ? String(b.comment).trim().slice(0, 200) : null;
+  if (await run(env, 'INSERT OR IGNORE INTO ratings(order_id,rater_id,ratee_id,role,stars,comment,created_at) VALUES(?,?,?,?,?,?,?)',
+    o.id, user.id, isCust ? o.courier_id : o.customer_id, isCust ? 'courier' : 'customer', stars, comment, now()) !== 1) throw new HttpError(409, 'قيّمت هذا الطلب من قبل');
+  await pub(env, { to: [isCust ? o.courier_id : o.customer_id] }, { t: 'me' });
+  return json({ ok: true });
+}
 
 /* ---------------------------------------------------------------- payments */
 // Providers: 'paymob' (Accept hosted iframe + HMAC-signed webhook) and 'sim' (test mode, confirm button in the app).
@@ -375,6 +393,10 @@ async function notifyNearby(env, o, lat, lng, radius) {
 const ORDER_SQL = `SELECT o.*,
  (SELECT 1 FROM photos p WHERE p.order_id=o.id AND p.kind='receipt') has_receipt,
  (SELECT 1 FROM photos p WHERE p.order_id=o.id AND p.kind='item') has_item,
+ (SELECT ROUND(AVG(stars),1) FROM ratings r WHERE r.ratee_id=o.courier_id AND r.role='courier') courier_avg,
+ (SELECT COUNT(*) FROM ratings r WHERE r.ratee_id=o.courier_id AND r.role='courier') courier_n,
+ (SELECT ROUND(AVG(stars),1) FROM ratings r WHERE r.ratee_id=o.customer_id AND r.role='customer') cust_avg,
+ (SELECT COUNT(*) FROM ratings r WHERE r.ratee_id=o.customer_id AND r.role='customer') cust_n,
  c.name customer_name, c.phone customer_phone, k.name courier_name, k.phone courier_phone, k.vehicle courier_vehicle
  FROM orders o JOIN users c ON c.id=o.customer_id LEFT JOIN users k ON k.id=o.courier_id`;
 
@@ -402,8 +424,8 @@ function view(o, u, extra = {}, isAdm = false) {
     diff: o.diff_status ? { old: o.diff_old, cost: o.diff_cost, status: o.diff_status } : null,
     cancelled_comp: o.cancelled_comp, created_at: o.created_at, updated_at: o.updated_at,
     me: isCust ? 'customer' : isCour ? 'courier' : 'viewer',
-    customer: { name: o.customer_name, phone: party && o.courier_id ? o.customer_phone : undefined },
-    courier: o.courier_id ? { id: o.courier_id, name: o.courier_name, vehicle: o.courier_vehicle, phone: party ? o.courier_phone : undefined } : null,
+    customer: { name: o.customer_name, phone: party && o.courier_id ? o.customer_phone : undefined, rating: o.cust_n ? { avg: o.cust_avg, n: o.cust_n } : null },
+    courier: o.courier_id ? { id: o.courier_id, name: o.courier_name, vehicle: o.courier_vehicle, phone: party ? o.courier_phone : undefined, rating: o.courier_n ? { avg: o.courier_avg, n: o.courier_n } : null } : null,
     pay_info: o.pay === 'online' && o.courier_id && party ? { paid: o.paid_amount, required: requiredOf(o), due: dueOf(o) } : null,
     has_receipt: !!o.has_receipt, has_item: !!o.has_item,
     rec: o.status === 'delivered' ? { item: o.rec_item, fee: o.rec_fee, comm: o.rec_comm, net: o.rec_net, reimb: o.rec_reimb, onCourier: o.comm_on === 'courier', pay: o.pay } : null,
@@ -505,19 +527,20 @@ async function hGetOrder({ env, user, params }) {
   const isCust = o.customer_id === user.id, isCour = o.courier_id === user.id;
   let bids = [];
   if (o.status === 'bidding' || o.status === 'nooffers') {
-    bids = await all(env, 'SELECT b.id,b.courier_id,b.price,b.eta,u.name courier_name,u.vehicle FROM bids b JOIN users u ON u.id=b.courier_id WHERE b.order_id=? ORDER BY b.price ASC', o.id);
+    bids = await all(env, 'SELECT b.id,b.courier_id,b.price,b.eta,u.name courier_name,u.vehicle,(SELECT ROUND(AVG(stars),1) FROM ratings r WHERE r.ratee_id=b.courier_id AND r.role=\'courier\') avg,(SELECT COUNT(*) FROM ratings r WHERE r.ratee_id=b.courier_id AND r.role=\'courier\') n FROM bids b JOIN users u ON u.id=b.courier_id WHERE b.order_id=? ORDER BY b.price ASC', o.id);
     if (!isCust) bids = bids.filter(x => x.courier_id === user.id);
-    bids = bids.map(x => ({ id: x.id, price: x.price, eta: x.eta, courier: x.courier_name, vehicle: x.vehicle, mine: x.courier_id === user.id }));
+    bids = bids.map(x => ({ id: x.id, price: x.price, eta: x.eta, courier: x.courier_name, vehicle: x.vehicle, rating: x.n ? { avg: x.avg, n: x.n } : null, mine: x.courier_id === user.id }));
   }
   let messages = [];
   if (isCust || isCour) {
     messages = (await all(env, 'SELECT m.id,m.sender_id,m.kind,m.body,m.created_at FROM messages m WHERE m.order_id=? ORDER BY m.id DESC LIMIT 100', o.id)).reverse()
       .map(m => ({ id: m.id, from: m.kind === 'sys' ? 'sys' : m.sender_id === o.customer_id ? 'customer' : 'courier', text: m.body, ts: m.created_at }));
   }
+  const mine = await one(env, 'SELECT stars,comment FROM ratings WHERE order_id=? AND rater_id=?', o.id, user.id);
   const refund = isCust ? await one(env, 'SELECT amount,status FROM refunds WHERE order_id=?', o.id) : null;
   let courier_loc = null;
   if ((isCust || isCour) && ['assigned', 'buying', 'ontheway'].includes(o.status) && o.courier_id) courier_loc = await freshLoc(env, o.courier_id);
-  return json({ order: view(o, user, { bids, messages, courier_loc, refund: refund || null, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }, isAdmin(env, user)), server_now: now() });
+  return json({ order: view(o, user, { bids, messages, courier_loc, refund: refund || null, my_rating: mine || null, cancel_quote: isCust && !['delivered', 'cancelled'].includes(o.status) ? compOf(o) : null }, isAdmin(env, user)), server_now: now() });
 }
 
 // ---- transitions
@@ -902,6 +925,7 @@ const ROUTES = [
   ['POST', /^\/api\/orders\/(\d+)\/deliver$/, hDeliver],
   ['POST', /^\/api\/orders\/(\d+)\/cancel$/, hCancel],
   ['POST', /^\/api\/orders\/(\d+)\/pay$/, hPay],
+  ['POST', /^\/api\/orders\/(\d+)\/rate$/, hRate],
   ['POST', /^\/api\/pay\/sim\/([\w-]+)\/complete$/, hSimComplete],
   ['POST', /^\/api\/pay\/paymob\/webhook$/, hPaymobWebhook, false],
   ['POST', /^\/api\/admin\/refunds\/(\d+)$/, hAdminRefund],

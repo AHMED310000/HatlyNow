@@ -95,7 +95,7 @@ const $=s=>document.querySelector(s);
 const snow=()=>Date.now()+S.off;
 const S={me:null,off:0,role:'customer',tab:'new',open:null,detail:null,list:[],avail:[],tasks:[],wallet:null,admin:null,sig:'',busy:false,dirty:false,
  login:{step:'phone',phone:'',code:'',name:'',isNew:false,dbg:''},
- draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'},cl:{},kyc:{},nid:'',rej:{},mv:null,leaf:null,shareOn:false,locOn:false,bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
+ draft:{type:'free',title:'',from:'',to:'',km:5,value:'',pay:'cash',pl:null,dl:null,pm:'pickup'},cl:{},rate:{},kyc:{},nid:'',rej:{},mv:null,leaf:null,shareOn:false,locOn:false,bidDraft:{},rec:{},chat:{},amt:{},cancelAsk:false,vehicle:'',seen:{}};
 
 /* ---------- network ---------- */
 async function api(path,method,data){
@@ -226,7 +226,7 @@ function pushBox(){
 function kycDoc(k,label,cam){return `<label for="k_${k}">${label} ${S.kyc&&S.kyc[k]?'<b style="color:var(--ok,#15803d)">✓ تم الاختيار</b>':''}</label><input type="file" id="k_${k}" accept="image/*" capture="${cam}" data-p="kyc.${k}">`}
 function viewMe(){
   const m=S.me,cs=m.courier_status;
-  return `<h2>حسابي</h2><div class="sec"><div class="kv"><span>الاسم</span><b>${esc(m.name)}</b></div><div class="kv"><span>الموبايل</span><b dir="ltr">${esc(m.phone)}</b></div></div>
+  return `<h2>حسابي</h2><div class="sec"><div class="kv"><span>الاسم</span><b>${esc(m.name)}</b></div><div class="kv"><span>الموبايل</span><b dir="ltr">${esc(m.phone)}</b></div>${m.ratings&&m.ratings.courier?`<div class="kv"><span>تقييمك كمندوب</span>${stars(m.ratings.courier)}</div>`:''}${m.ratings&&m.ratings.customer?`<div class="kv"><span>تقييمك كعميل</span>${stars(m.ratings.customer)}</div>`:''}</div>
   ${m.owed>0?`<div class="warn">عليك مستحقات إلغاء بقيمة ${fmt(m.owed)}.</div>`:''}
   ${pushBox()}
   <div class="sec"><h3>العمل كمندوب</h3>${cs==='approved'?`<div class="okb">أنت مندوب معتمد (${esc(m.vehicle)}). بدّل إلى وضع «مندوب» من الأعلى.</div>`
@@ -267,13 +267,20 @@ function biddingBox(o){
   let h=`<div class="sec"><h3>${o.status==='nooffers'?'لا توجد عروض':'العروض'}</h3><div class="kv"><span>السعر الاسترشادي</span><b>${fmt(o.guide)}</b></div><div class="kv"><span>الحد الأدنى للسعر</span><b>${fmt(o.floor)}</b></div>`;
   if(open)h+=`<div class="note">تنتهي المهلة خلال <b class="cd" data-cd="${o.bid_ends}"></b></div>`;
   if(o.status==='bidding'&&o.expired)h+='<div class="note">أُغلقت نافذة العروض. اختر أحد العروض أدناه.</div>';
-  h+=o.bids.length?o.bids.map(b=>`<div class="bid"><div><b>${esc(b.mine?'أنت':b.courier)}</b><div class="mut">${esc(b.vehicle||'')} · ${b.eta} دقيقة</div></div><div class="row" style="gap:10px"><b>${fmt(b.price)}</b>${cust?`<button class="btn sm" data-a="choose" data-id="${o.id}" data-b="${b.id}">اختيار</button>`:''}</div></div>`).join(''):(open?'<div class="mut" style="margin-top:8px">بانتظار عروض المناديب…</div>':'');
+  h+=o.bids.length?o.bids.map(b=>`<div class="bid"><div><b>${esc(b.mine?'أنت':b.courier)}</b> ${stars(b.rating)}<div class="mut">${esc(b.vehicle||'')} · ${b.eta} دقيقة</div></div><div class="row" style="gap:10px"><b>${fmt(b.price)}</b>${cust?`<button class="btn sm" data-a="choose" data-id="${o.id}" data-b="${b.id}">اختيار</button>`:''}</div></div>`).join(''):(open?'<div class="mut" style="margin-top:8px">بانتظار عروض المناديب…</div>':'');
   if(cust){
     if(open&&!o.instant)h+=`<button class="btn sec2" data-a="instant" data-id="${o.id}">قبول فوري بالسعر الاسترشادي</button>`;
     if(o.instant&&open)h+='<div class="note">بانتظار أول مندوب يوافق على السعر الاسترشادي…</div>';
     if(o.status==='nooffers')h+=`<div class="two"><button class="btn" data-a="raise" data-id="${o.id}">رفع السعر 12% وإعادة النشر</button><button class="btn sec2" data-a="extend" data-id="${o.id}">تمديد المهلة 60 ثانية</button></div>`;
   }
   return h+'</div>';
+}
+const stars=r=>r?`<span class="chip" style="background:#fef3c7;color:#92400e">★ ${r.avg} (${r.n})</span>`:'<span class="mut">جديد</span>';
+function rateBox(o){
+  if(o.status!=='delivered'||o.me==='viewer')return '';
+  const who=o.me==='customer'?'المندوب':'العميل';
+  if(o.my_rating)return `<div class="sec"><h3>تقييمك</h3><div class="okb">${'★'.repeat(o.my_rating.stars)}${'☆'.repeat(5-o.my_rating.stars)} شكراً لتقييمك.</div></div>`;
+  return `<div class="sec"><h3>قيّم ${who}</h3><div class="row" style="justify-content:center;gap:6px;font-size:34px">${[1,2,3,4,5].map(n=>`<button class="link" style="font-size:34px;color:#d97706" data-a="rate" data-id="${o.id}" data-v="${n}" aria-label="${n} نجوم">★</button>`).join('')}</div><input data-p="rate.${o.id}" placeholder="تعليق (اختياري)" maxlength="200" value="${esc((S.rate&&S.rate[o.id])||'')}"><div class="mut">اضغط على عدد النجوم لإرسال التقييم.</div></div>`;
 }
 function payBox(o){
   const pi=o.pay_info,cust=o.me==='customer';
@@ -306,7 +313,7 @@ function courierBox(o){
 }
 function viewOrder(o){
   const i=stepIdx(o),T=TYPES[o.type],cust=o.me==='customer';
-  const other=cust?o.courier:{name:o.customer.name,phone:o.customer.phone};
+  const other=cust?o.courier:{name:o.customer.name,phone:o.customer.phone,rating:o.customer.rating};
   let h=`<div style="padding-top:12px"><button class="link" data-a="back">→ رجوع</button></div>
   <div class="row"><h2 style="margin:6px 0">${T.i} ${esc(o.title)}</h2><span class="chip ${stCls(o)}">${stLabel(o)}</span></div>
   <div class="sec">${o.pickup_loc&&S.leaf!=='fail'?'<div class="mapbox" id="omap"><div class="mapph">جاري تحميل الخريطة…</div></div>':mapSVG(o)}<div class="steps">${STEPS.map((s,k)=>`<i class="${k<=i&&o.status!=='cancelled'?'on':''}"></i>`).join('')}</div><div class="stl">${STEPS.map((s,k)=>`<span>${k===2&&o.type!=='free'?'الاستلام':s}</span>`).join('')}</div><div class="mut" style="margin-top:6px">${o.me==='courier'&&['assigned','buying','ontheway'].includes(o.status)?'📍 موقعك يُشارك مع العميل. أبقِ التطبيق مفتوحاً أثناء التوصيل.':''}</div></div>
@@ -314,14 +321,14 @@ function viewOrder(o){
   <div class="kv"><span>المسافة</span><span>${o.km} كم</span></div><div class="kv"><span>الدفع</span><span>${o.pay==='cash'?'💵 نقداً':'💳 إلكتروني'}</span></div>
   ${o.est_value?`<div class="kv"><span>قيمة المشتريات التقديرية</span><span>${fmt(o.est_value)}</span></div>`:''}
   ${o.price?`<div class="kv"><span>رسوم التوصيل</span><b>${fmt(o.price)}</b></div>`:''}
-  ${o.courier||!cust?`<div class="kv"><span>${cust?'المندوب':'العميل'}</span><span>${other&&other.name?esc(other.name):''}${other&&other.phone?` · <a href="tel:${esc(other.phone)}" dir="ltr">${esc(other.phone)}</a>`:''}</span></div>`:''}</div>`;
+  ${o.courier||!cust?`<div class="kv"><span>${cust?'المندوب':'العميل'}</span><span>${other&&other.name?esc(other.name):''} ${other?stars(other.rating):''}${other&&other.phone?` · <a href="tel:${esc(other.phone)}" dir="ltr">${esc(other.phone)}</a>`:''}</span></div>`:''}</div>`;
   if(o.status==='bidding'||o.status==='nooffers'){
     h+=biddingBox(o);
     if(o.me==='viewer'&&o.status==='bidding'&&!o.expired)h+=bidForm(o);
   }
   if(o.me==='viewer'&&o.status==='matching')h+=`<div class="sec"><h3>طلب بسعر ثابت</h3><div class="kv"><span>سعر التوصيل</span><b>${fmt(o.price)}</b></div><button class="btn" data-a="accept" data-id="${o.id}">قبول الطلب</button></div>`;
   if(o.diff&&o.diff.status==='pending'&&cust)h+=`<div class="sec" style="border-color:var(--warn)"><h3>طلب موافقة على فرق السعر</h3><div class="warn">السعر الفعلي في المتجر ${fmt(o.diff.cost)}${o.diff.old?` بدلاً من ${fmt(o.diff.old)}`:''}. لن يكمل المندوب إلا بعد ردّك.</div><div class="two"><button class="btn" data-a="approve" data-id="${o.id}">موافقة</button><button class="btn sec2" data-a="reject" data-id="${o.id}">رفض</button></div></div>`;
-  h+=payBox(o)+courierBox(o);
+  h+=payBox(o)+courierBox(o)+rateBox(o);
   if(o.has_receipt||o.has_item)h+=`<div class="sec"><h3>توثيق الطلب</h3><div class="ph"><div>${o.has_receipt?`<img alt="الفاتورة" src="/api/orders/${o.id}/photo/receipt?v=${o.updated_at}">`:'🧾'}</div><div>${o.has_item?`<img alt="الغرض" src="/api/orders/${o.id}/photo/item?v=${o.updated_at}">`:'📦'}</div></div>${o.item_cost?`<div class="kv"><span>السعر الفعلي</span><b>${fmt(o.item_cost)}</b></div>`:''}</div>`;
   if(o.rec)h+=`<div class="sec"><h3>السجل المالي</h3>${recRows(o.rec)}</div>`;
   if(o.status==='cancelled')h+=`<div class="${o.cancelled_comp?'warn':'okb'}">${o.cancelled_comp?`أُلغي الطلب. تعويض المندوب: ${fmt(o.cancelled_comp)}.`:'أُلغي الطلب مجاناً.'}</div>`;
@@ -396,6 +403,7 @@ const A={
   async withdrawReq(){await post('/api/wallet/withdraw',{amount:+S.amt.withdraw});S.amt.withdraw='';toast('تم إرسال طلب السحب للمراجعة')},
   async settleReq(){await post('/api/wallet/settle',{amount:+S.amt.settle});S.amt.settle='';toast('تم إبلاغ الإدارة بالسداد')},
   async aCourier(d){await post('/api/admin/couriers/'+d.id,{action:d.v,reason:S.rej[d.id]||''})},
+  async rate(d){await post(`/api/orders/${d.id}/rate`,{stars:+d.v,comment:(S.rate&&S.rate[d.id])||''});toast('شكراً لتقييمك')},
   async pay(d){const j=await post(`/api/orders/${d.id}/pay`);if(j.sim){S.sim={id:+d.id,ref:j.ref,amount:j.amount}}else if(j.url)location.href=j.url},
   async simPay(){const r=S.sim.ref;await post(`/api/pay/sim/${r}/complete`);S.sim=null;toast('تم الدفع التجريبي ✅')},
   async aRefund(d){await post('/api/admin/refunds/'+d.id,{action:'done'})},
